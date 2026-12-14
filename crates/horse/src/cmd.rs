@@ -13,6 +13,11 @@ pub enum Cmd {
     Draw(String),
     /// Write down the words spoken in this recording.
     Listen(std::path::PathBuf),
+    /// Say these words out loud, or write them spoken into `out`.
+    Speak {
+        text: String,
+        out: Option<std::path::PathBuf>,
+    },
     Help,
 }
 
@@ -26,7 +31,8 @@ pub const USAGE: &str = "Usage: horse [command]
   key       the key other apps need
   serve     run the models without the app, until Ctrl-C
   draw ...  draw a picture of what you describe, into Pictures
-  listen F  write down the words spoken in recording F (sound or video)";
+  listen F  write down the words spoken in recording F (sound or video)
+  speak ... say the words out loud; speak -o F ... writes them spoken into F instead";
 
 pub fn parse(args: &[String]) -> Result<Cmd, String> {
     match args.get(1).map(String::as_str) {
@@ -46,6 +52,22 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             [] => Err("Which recording? horse listen my-talk.mp3".into()),
             _ => Err("Give one recording at a time: horse listen my-talk.mp3".into()),
         },
+        Some("speak") => {
+            let (out, words) = match &args[2..] {
+                [o] if o == "-o" => {
+                    return Err("Give a file after -o: horse speak -o hello.wav Hello".into())
+                }
+                [o, file, words @ ..] if o == "-o" => (Some(file.into()), words),
+                words => (None, words),
+            };
+            match words.join(" ").trim() {
+                "" => Err("Give the words to say: horse speak Good morning".into()),
+                text => Ok(Cmd::Speak {
+                    text: text.to_string(),
+                    out,
+                }),
+            }
+        }
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some(other) => Err(format!("horse has no command \"{other}\".\n\n{USAGE}")),
     }
@@ -93,6 +115,33 @@ mod tests {
             .unwrap_err()
             .contains("one recording"));
         assert!(USAGE.contains("listen"));
+    }
+    #[test]
+    fn speak_takes_words_and_maybe_a_file() {
+        assert_eq!(
+            parse(&args(&["speak", "Good", "morning to you"])),
+            Ok(Cmd::Speak {
+                text: "Good morning to you".into(),
+                out: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&["speak", "-o", "my hello.wav", "Hello", "there"])),
+            Ok(Cmd::Speak {
+                text: "Hello there".into(),
+                out: Some("my hello.wav".into())
+            })
+        );
+        assert!(parse(&args(&["speak"]))
+            .unwrap_err()
+            .contains("horse speak Good morning"));
+        assert!(parse(&args(&["speak", "-o", "a.wav"]))
+            .unwrap_err()
+            .contains("horse speak Good morning"));
+        assert!(parse(&args(&["speak", "-o"]))
+            .unwrap_err()
+            .contains("file after -o"));
+        assert!(USAGE.contains("speak -o F"));
     }
     #[test]
     fn a_typo_is_an_error_that_lists_the_commands() {

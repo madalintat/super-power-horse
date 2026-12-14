@@ -60,9 +60,9 @@ const MIN_MODEL_BYTES: u64 = 100_000_000;
 pub fn scan(root: &Path) -> Vec<Model> {
     let mut files = Vec::new();
     collect_gguf(root, &mut files);
-    // `<models>/image/` holds the drawing model and its text model: Draw's, not talk models
-    let image = root.join("image");
-    files.retain(|p| !p.starts_with(&image));
+    // `<models>/image/` holds Draw's models and `<models>/voices/` Speak's: not talk models
+    let (image, voices) = (root.join("image"), root.join("voices"));
+    files.retain(|p| !p.starts_with(&image) && !p.starts_with(&voices));
 
     let mmprojs: Vec<&PathBuf> = files.iter().filter(|p| is_mmproj(p)).collect();
 
@@ -213,5 +213,15 @@ mod tests {
         big("talk-Q4_K_M.gguf");
         let ids: Vec<String> = scan(d.path()).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["talk-Q4_K_M"]);
+    }
+
+    #[test]
+    fn the_voices_folder_is_not_talk_models() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("voices/Kokoro-82M-GGUF")).unwrap();
+        let f =
+            std::fs::File::create(d.path().join("voices/Kokoro-82M-GGUF/big-voice.gguf")).unwrap();
+        f.set_len(100_000_001).unwrap();
+        assert!(scan(d.path()).is_empty());
     }
 }

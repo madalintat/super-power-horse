@@ -36,6 +36,8 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Listen.** Choose Listen and drop a recording or a video on the panel, or paste where it is. Its words come back as plain text, piece by piece: long recordings are cut in their quiet moments so no word is split, and each piece goes to the speech model (Cohere Transcribe) on your own card. A 72 second video takes about 4 seconds. From a script: `horse listen talk.mp4`, which prints the words. The microphone comes later in this slice.
 
+**Speak.** From a script for now: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches the voice (270 MB) into `~/models/voices` and checks it. Long text is said sentence by sentence: the first one starts after about 3 seconds while the next is being made.
+
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
@@ -92,6 +94,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 | `horse serve` | Runs everything at `http://127.0.0.1:4321/v1` until Ctrl-C |
 | `horse draw ...` | Draws a picture of what you describe into Pictures, and prints where |
 | `horse listen F` | Writes down the words spoken in a recording or video, of any length |
+| `horse speak ...` | Says the words out loud; `-o F` writes them into the sound file F instead |
 | `horse quit` | Stops the running horse and its engine |
 
 ## Use it from any app
@@ -180,6 +183,7 @@ tools/check-models.sh target/debug/horse /tmp/shots get:<repo> <id>  # a real do
 tools/check-draw.sh target/debug/horse /tmp/shots "a lighthouse at dusk"  # a real picture, step by step
 tools/check-listen.sh target/debug/horse    # a minute of speech (made with piper) back into words
 tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the same, from the panel
+tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen, never out loud
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

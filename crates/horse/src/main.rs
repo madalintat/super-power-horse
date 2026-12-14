@@ -8,7 +8,7 @@ mod shelf;
 mod start;
 
 use cmd::Cmd;
-use horse_core::{config, listen, machine, models};
+use horse_core::{config, engines, listen, machine, models, speak};
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -157,6 +157,28 @@ fn listen(file: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `horse speak`: the engine and the voice run here on the processor, no app needed.
+fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
+    let cfg = config::load_or_create()?;
+    let mut shown = u64::MAX;
+    let mut progress = |done: u64, total: u64| {
+        if done >> 20 != shown {
+            shown = done >> 20;
+            eprint!("\rGetting the voice ready, {shown} of {} MB", total >> 20);
+        }
+    };
+    let server = engines::ensure_llama(&machine::detect(), &mut progress)?;
+    let voice = speak::ensure_voice(&cfg.models_dir, &mut progress)?;
+    if shown != u64::MAX {
+        eprintln!();
+    }
+    let tts = server.with_file_name("llama-tts");
+    match out {
+        Some(file) => speak::synthesize(&tts, &voice, text, file),
+        None => speak::speak(&tts, &voice, text, std::path::Path::new("pw-play")),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let result = cmd::parse(&args).and_then(|c| {
@@ -175,6 +197,7 @@ fn main() -> ExitCode {
             Cmd::Key => println!("{}", config::load_or_create()?.key),
             Cmd::Serve => serve(config::load_or_create()?)?,
             Cmd::Listen(file) => listen(&file)?,
+            Cmd::Speak { text, out } => speak(&text, out.as_deref())?,
             Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {
                 0 => {}
                 _ => return Err(String::new()),
