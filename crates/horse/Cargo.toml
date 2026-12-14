@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 horse-core = { path = "../horse-core" }
+ctrlc = "3"

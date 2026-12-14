@@ -1,4 +1,5 @@
 //! Super Power Horse core: everything below the UI.
+pub mod config;
 pub mod engines;
 pub mod fit;
 pub mod gateway;

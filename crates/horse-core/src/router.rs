@@ -108,12 +108,23 @@ impl Engine {
         lines[lines.len().saturating_sub(10)..].join("\n")
     }
 
+    /// Ok while the engine runs; once it has stopped, says so with its log.
+    pub fn check(&mut self) -> Result<(), String> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            _ => Err(format!(
+                "The engine stopped. Last lines of its log:\n{}",
+                self.last_log_lines()
+            )),
+        }
+    }
+
     /// Waits for `/health` to answer 200, or says plainly why not.
     pub fn wait_healthy(&mut self, timeout: Duration) -> Result<(), String> {
         let url = format!("http://127.0.0.1:{}/health", self.port);
         let start = Instant::now();
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if self.check().is_err() {
                 return Err(format!(
                     "The engine stopped before it was ready. Last lines of its log:\n{}",
                     self.last_log_lines()
@@ -208,6 +219,26 @@ mod tests {
             err.contains("did not start in time") && err.contains("waiting"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn check_reports_an_engine_that_died() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e =
+            Engine::start(&fake_bin(d.path(), "echo crashed; exit 3"), &[], d.path()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let err = e.check().unwrap_err();
+        assert!(
+            err.contains("The engine stopped") && err.contains("crashed"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn check_is_quiet_while_running() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = Engine::start(&fake_bin(d.path(), "exec sleep 5"), &[], d.path()).unwrap();
+        assert!(e.check().is_ok());
     }
 
     #[test]
