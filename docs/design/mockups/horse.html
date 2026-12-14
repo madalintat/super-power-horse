@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Super Power Horse: the horse</title>
+<meta name="description" content="The horse glyph of Super Power Horse: still in ink at rest, galloping in pen blue at work.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rethink+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Hallmark · theme: custom · idea: "your computer at work, drawn in pen, line by line" · vibe: "a pen plotter in a quiet white room" · paper light, display grotesk-light, accent chromatic-blue */
+/* critique: the horse is ink at rest and pen blue at work; one small detail per screen */
+:root{
+  --color-paper:oklch(99% 0 0);
+  --color-desk:oklch(95.5% 0.003 250);
+  --color-ink:oklch(18% 0.01 260);
+  --color-ink-2:oklch(46% 0.01 260);
+  --color-ink-3:oklch(66% 0.008 260);
+  --color-rule:oklch(90% 0.004 260);
+  --color-pen:oklch(45% 0.2 264);
+  --color-pen-soft:oklch(45% 0.2 264 / .35);
+  --color-bar:oklch(20% 0.01 260);
+  --color-bar-text:oklch(92% 0.005 260);
+  --color-shadow:oklch(20% 0.02 260 / .22);
+  --font-ui:"Rethink Sans",ui-sans-serif,sans-serif;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s8:32px;--s10:40px;--s12:48px;--s16:64px;--s20:80px;
+  --r-card:16px;--r-ctl:8px;
+}
+*{box-sizing:border-box}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--color-desk);color:var(--color-ink);font:400 16px/1.5 var(--font-ui);-webkit-font-smoothing:antialiased}
+.wrap{max-width:1360px;margin:0 auto;padding:var(--s12) var(--s10) var(--s20)}
+h1{font-weight:400;font-size:64px;line-height:1;letter-spacing:-.035em;margin:0 0 var(--s4);text-wrap:balance}
+.lead{color:var(--color-ink-2);max-width:62ch;margin:0 0 var(--s10);text-wrap:pretty}
+h2{font-weight:500;font-size:18px;margin:var(--s16) 0 var(--s4)}
+.note{display:block;color:var(--color-ink-3);font-weight:400;font-size:15px;margin-top:var(--s1)}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s6)}
+.card{background:var(--color-paper);border-radius:var(--r-card);box-shadow:0 1px 0 var(--color-rule),0 24px 48px -24px var(--color-shadow);overflow:hidden}
+.stage{height:360px;display:grid;place-items:center}
+.stage svg{width:70%;height:auto}
+.cap{padding:var(--s4) var(--s6);border-top:1px solid var(--color-rule);display:flex;justify-content:space-between;color:var(--color-ink-2)}
+.cap b{color:var(--color-ink);font-weight:500}
+svg.horse path{fill:none;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+svg.rest path{stroke:var(--color-ink)}
+svg.work path{stroke:var(--color-pen)}
+.bars{display:grid;gap:var(--s3)}
+.bar{height:32px;border-radius:var(--r-ctl);display:flex;align-items:center;gap:var(--s5);padding:0 var(--s4);font-size:13px}
+.bar.dark{background:var(--color-bar);color:var(--color-bar-text)}
+.bar.light{background:var(--color-paper);color:var(--color-ink);box-shadow:0 0 0 1px var(--color-rule)}
+.bar .ws{display:flex;gap:var(--s2)}
+.bar .ws i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.4;display:block}
+.bar .ws i:first-child{opacity:1}
+.bar .gap{flex:1}
+.bar svg.horse{height:18px;width:auto}
+.bar svg.horse path{stroke:none;fill:currentColor}
+.ctl{font:inherit;font-size:14px;margin-top:var(--s3);background:var(--color-paper);border:1px solid var(--color-rule);border-radius:var(--r-ctl);padding:var(--s2) var(--s3);cursor:pointer;color:var(--color-ink)}
+.ctl:hover{background:var(--color-desk)}.ctl:active{transform:translateY(1px)}.ctl:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.ctl:disabled{opacity:.5;cursor:default}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s6)}
+.sheet{height:400px;position:relative}
+.sheet canvas{position:absolute;inset:0;width:100%;height:100%}
+.sheet img{width:100%;height:100%;object-fit:cover;display:block}
+.foot{padding:var(--s5) var(--s6);border-top:1px solid var(--color-rule);display:flex;align-items:center;gap:var(--s3)}
+.foot svg.horse{height:22px;width:auto;flex:none}
+.foot .t{flex:1}
+.foot .t span{color:var(--color-ink-3)}
+.q{color:var(--color-ink-3);font-size:20px}
+.q::after{content:"";display:inline-block;width:2px;height:22px;background:var(--color-pen);vertical-align:-4px;margin-left:2px}
+@media (prefers-reduced-motion: reduce){*{transition:none}}
+@media (max-width:900px){.pair,.three{grid-template-columns:minmax(0,1fr)}h1{font-size:44px}}
+</style></head>
+<body><div class="wrap">
+
+<h1>The horse</h1>
+<p class="lead">Traced from Muybridge’s 1878 photographs of Sallie Gardner at a gallop, the first pictures of motion ever made, and drawn in the app’s own pen line with the rider taken off. At rest it holds still mid-stride in black ink, like the photograph. When your computer works it runs in pen blue, the colour that only ever means the machine at work.</p>
+
+<div class="pair">
+  <div class="card"><div class="stage"><svg class="horse rest" id="h-rest" role="img" aria-label="The horse at rest"><path/></svg></div><div class="cap"><b>At rest</b><span>Nothing is running, one frame held</span></div></div>
+  <div class="card"><div class="stage"><svg class="horse work" id="h-work" role="img" aria-label="The horse galloping"><path/></svg></div><div class="cap"><b>At work</b><span>Nine frames of the real gait</span></div></div>
+</div>
+
+<h2>In your bar <span class="note">Solid at this size, in the bar’s own colour</span></h2>
+<div class="bars">
+  <div class="bar dark"><span class="ws"><i></i><i></i><i></i></span><span class="gap"></span><svg class="horse tray" aria-hidden="true"><path/></svg><span>11:52</span></div>
+  <div class="bar light"><span class="ws"><i></i><i></i><i></i></span><span class="gap"></span><svg class="horse tray" aria-hidden="true"><path/></svg><span>11:52</span></div>
+</div>
+<button class="ctl" type="button" id="toggle" aria-pressed="false">Make it work</button>
+
+<h2>In the dropdown <span class="note">One small detail at a time</span></h2>
+<div class="three">
+  <div class="card"><div class="sheet" style="display:grid;place-items:center"><span class="q">What do you want?</span></div>
+    <div class="foot"><svg class="horse rest" id="h-open" aria-hidden="true"><path/></svg><div class="t">Ready<br><span>Talk, draw, listen, speak</span></div></div></div>
+  <div class="card"><div class="sheet"><canvas id="c2" aria-hidden="true"></canvas></div>
+    <div class="foot"><svg class="horse work" id="h-busy" aria-hidden="true"><path/></svg><div class="t">45 seconds left<br><span>A chrome horse in the rain</span></div><button class="ctl" type="button" style="margin:0">Stop</button></div></div>
+  <div class="card"><div class="sheet"><img src="./horse.jpg" alt="A chrome horse galloping on a wet street at night"></div>
+    <div class="foot"><svg class="horse rest" id="h-done" aria-hidden="true"><path/></svg><div class="t">A chrome horse in the rain<br><span>80 s, this laptop</span></div></div></div>
+</div>
+<p class="lead" style="margin-top:var(--s6)">While a picture is drawn, a hoofprint is pressed into the left margin for every tenth of the way. That is the only horse detail on that screen.</p>
+
+</div>
+<script src="./horse-paths.js"></script>
+<script>
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const GALLOP = ['1','4','5','6','7','8','9','10','11'];
+const STILL = '6';
+document.querySelectorAll('svg.horse').forEach(s=>s.setAttribute('viewBox',HORSE_VIEWBOX));
+function setFrame(svg,k){svg.querySelector('path').setAttribute('d',HORSE[k]);}
+const strokes={'h-rest':1.6,'h-work':1.6,'h-open':1.2,'h-busy':1.2,'h-done':1.2};
+document.querySelectorAll('svg.horse').forEach(s=>{s.querySelector('path').style.strokeWidth=(strokes[s.id]||1.3)+'px';setFrame(s,STILL);});
+const galloping=new Set([document.getElementById('h-work'),document.getElementById('h-busy')]);
+let tray=false;
+const btn=document.getElementById('toggle');
+btn.addEventListener('click',()=>{tray=!tray;btn.setAttribute('aria-pressed',String(tray));btn.textContent=tray?'Let it rest':'Make it work';});
+let f=0,last=0;
+function tick(t){if(t-last>80){last=t;f=(f+1)%GALLOP.length;
+  galloping.forEach(s=>setFrame(s,GALLOP[f]));
+  document.querySelectorAll('svg.tray').forEach(s=>setFrame(s,tray?GALLOP[f]:STILL));}
+  requestAnimationFrame(tick);}
+if(reduce){galloping.forEach(s=>setFrame(s,'7'));}else{requestAnimationFrame(tick);}
+/* hatching with hoofprints in the margin */
+(function(){const c=document.getElementById('c2');const r=c.getBoundingClientRect();const d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const x=c.getContext('2d');x.scale(d,d);const w=r.width,h=r.height;
+  const img=new Image();img.src='./horse.jpg';img.onload=()=>{
+  const off=document.createElement('canvas');const cols=104,rows=110;off.width=cols;off.height=rows;const o=off.getContext('2d');
+  const s=Math.min(img.width,img.height);o.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,cols,rows);const px=o.getImageData(0,0,cols,rows).data;
+  const m=22,cw=(w-m)/cols,ch=h/rows;let row=0;const pen=css('--color-pen'),soft=css('--color-pen-soft');
+  function hoof(y,k){const cx=m/2+(k%2?3:-3);x.strokeStyle=soft;x.lineWidth=1.2;x.beginPath();x.arc(cx,y,3.2,Math.PI*0.15,Math.PI*0.85,true);x.stroke();}
+  function draw(){const upto=reduce?Math.floor(rows*0.56):Math.floor(row);x.clearRect(0,0,w,h);x.strokeStyle=pen;
+    for(let r=0;r<upto;r++){const y=r*ch+ch/2;for(let c=0;c<cols;c++){const i=(r*cols+c)*4;const lum=(px[i]*.3+px[i+1]*.59+px[i+2]*.11)/255;
+      const ink=Math.pow(1-lum,1.6);if(ink<0.06)continue;x.lineWidth=0.25+ink*ch*0.95;x.beginPath();x.moveTo(m+c*cw,y);x.lineTo(m+c*cw+cw*1.02,y);x.stroke();}}
+    const tenths=Math.floor(upto/rows*10);for(let k=1;k<=tenths;k++)hoof(k*h/10-h/20,k);
+    if(!reduce){row=(row+0.3)%(rows*0.99);requestAnimationFrame(draw);}}
+  draw();};})();
+</script>
+</body></html>
