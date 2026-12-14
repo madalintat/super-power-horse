@@ -1,5 +1,6 @@
 // The dropdown: one box; the answer is written onto the sheet while the horse runs.
 import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
+import { render } from './markdown.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -88,7 +89,7 @@ function send(q) {
     if (piece.kind === 'Words') {
       foot('Writing');
       me.words += piece.text;
-      answer.append(document.createTextNode(piece.text));
+      answer.replaceChildren(render(me.words));
       $('.sheet').scrollTop = $('.sheet').scrollHeight;
       return;
     }

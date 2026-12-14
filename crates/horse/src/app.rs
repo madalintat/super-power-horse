@@ -173,14 +173,30 @@ fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()
 }
 
 /// Gallops the tray horse while the engine starts or an answer is written.
+/// The horse's state for the desktop's own bar (the Omarchy widget watches it):
+/// `work`, `rest`, or `off` after Quit.
+/// shortcut: a killed app leaves `rest` behind; a pid check would catch that.
+fn say_state(state: &str) {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let _ = std::fs::write(
+            std::path::Path::new(&dir).join("super-power-horse.state"),
+            state,
+        );
+    }
+}
+
 fn tray_thread(app: AppHandle) {
     std::thread::spawn(move || {
-        let (mut frame, mut was_working) = (0usize, false);
+        let (mut frame, mut was_working, mut said) = (0usize, false, None);
         loop {
             std::thread::sleep(Duration::from_millis(85));
             let st = app.state::<Shared>();
             let working = st.busy.load(Ordering::SeqCst) > 0
                 || matches!(*st.status.lock().unwrap(), Status::Starting(_));
+            if said != Some(working) {
+                say_state(if working { "work" } else { "rest" });
+                said = Some(working);
+            }
             if !working && !was_working {
                 continue;
             }
@@ -212,6 +228,7 @@ fn quit(app: &AppHandle) {
         let _ = tx.send(());
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
+    say_state("off");
     app.exit(0);
 }
 

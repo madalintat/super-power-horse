@@ -187,3 +187,21 @@ test('at rest the card is just the box, and an answer grows it within the screen
   const big = await page.locator('.card').boundingBox();
   assert.ok(big.height > rest.height && big.y + big.height <= 720 - 8, JSON.stringify(big));
 });
+
+test('markdown in an answer is formatted, and stays text', async () => {
+  const md = 'Hey! A joke:\n\n**Why did the computer go to the doctor?**  \nIt caught a *virus*.\n\n- one `bug`\n- two\n\n```\nlet x = <b>1</b>;\n```\n\n## Done <img src=x onerror="window.__pwned=1">';
+  const page = await open({ ...READY, pieces: [...words(md.slice(0, 20), md.slice(20)), { kind: 'Done' }] });
+  await page.fill('#q', 'joke');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  const a = page.locator('.answer');
+  assert.equal(await a.locator('strong').innerText(), 'Why did the computer go to the doctor?');
+  assert.equal(await a.locator('em').innerText(), 'virus');
+  assert.equal(await a.locator('li').count(), 2);
+  assert.equal(await a.locator('li code').innerText(), 'bug');
+  assert.equal(await a.locator('pre').innerText(), 'let x = <b>1</b>;');
+  assert.equal(await a.locator('h3').innerText(), 'Done <img src=x onerror="window.__pwned=1">');
+  assert.equal(await a.locator('img, b').count(), 0);
+  assert.ok(!(await a.innerText()).includes('**'));
+  await page.screenshot({ path: `${SHOTS}/dropdown-markdown.png` });
+});
