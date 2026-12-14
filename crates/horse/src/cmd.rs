@@ -11,6 +11,8 @@ pub enum Cmd {
     Serve,
     /// Draw a picture from this description.
     Draw(String),
+    /// Write down the words spoken in this recording.
+    Listen(std::path::PathBuf),
     Help,
 }
 
@@ -23,7 +25,8 @@ pub const USAGE: &str = "Usage: horse [command]
   models    the models here and their names
   key       the key other apps need
   serve     run the models without the app, until Ctrl-C
-  draw ...  draw a picture of what you describe, into Pictures";
+  draw ...  draw a picture of what you describe, into Pictures
+  listen F  write down the words spoken in recording F (sound or video)";
 
 pub fn parse(args: &[String]) -> Result<Cmd, String> {
     match args.get(1).map(String::as_str) {
@@ -37,6 +40,11 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         Some("draw") => match args[2..].join(" ").trim() {
             "" => Err("Say what to draw: horse draw a red fox asleep in the snow".into()),
             d => Ok(Cmd::Draw(d.to_string())),
+        },
+        Some("listen") => match &args[2..] {
+            [f] => Ok(Cmd::Listen(f.into())),
+            [] => Err("Which recording? horse listen my-talk.mp3".into()),
+            _ => Err("Give one recording at a time: horse listen my-talk.mp3".into()),
         },
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some(other) => Err(format!("horse has no command \"{other}\".\n\n{USAGE}")),
@@ -71,6 +79,20 @@ mod tests {
         assert!(parse(&args(&["draw"]))
             .unwrap_err()
             .contains("what to draw"));
+    }
+    #[test]
+    fn listen_takes_one_file() {
+        assert_eq!(
+            parse(&args(&["listen", "my talk.mp3"])),
+            Ok(Cmd::Listen("my talk.mp3".into()))
+        );
+        assert!(parse(&args(&["listen"]))
+            .unwrap_err()
+            .contains("Which recording"));
+        assert!(parse(&args(&["listen", "a.mp3", "b.mp3"]))
+            .unwrap_err()
+            .contains("one recording"));
+        assert!(USAGE.contains("listen"));
     }
     #[test]
     fn a_typo_is_an_error_that_lists_the_commands() {

@@ -1,6 +1,6 @@
 //! The models this computer already has: read from a llama.cpp router preset
 //! (`models.ini`) and from a models folder, plus the friendly names
-//! (`talk`, `talk-careful`, `see`, `quick`) the gateway answers to.
+//! (`talk`, `talk-careful`, `see`, `quick`, `listen`) the gateway answers to.
 use crate::machine::MachineClass;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,9 @@ pub fn default_aliases(_class: MachineClass, models: &[LocalModel]) -> BTreeMap<
             out.insert(alias.to_string(), m.id.clone());
         }
     }
+    if let Some(m) = models.iter().find(|m| is_transcriber(m)) {
+        out.insert("listen".to_string(), m.id.clone());
+    }
     out
 }
 
@@ -216,6 +219,17 @@ mod tests {
             .into_iter()
             .filter(|m| m.id.starts_with("cohere"))
             .collect();
-        assert!(default_aliases(MachineClass::Gpu4, &only).is_empty());
+        assert_eq!(
+            default_aliases(MachineClass::Gpu4, &only)
+                .keys()
+                .collect::<Vec<_>>(),
+            ["listen"]
+        );
+    }
+
+    #[test]
+    fn listen_is_the_transcription_model() {
+        let a = default_aliases(MachineClass::Gpu4, &parse_preset(INI));
+        assert_eq!(a["listen"], "cohere-transcribe-nano");
     }
 }

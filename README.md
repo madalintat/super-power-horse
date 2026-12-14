@@ -89,6 +89,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 | `horse key` | The key other apps need |
 | `horse serve` | Runs everything at `http://127.0.0.1:4321/v1` until Ctrl-C |
 | `horse draw ...` | Draws a picture of what you describe into Pictures, and prints where |
+| `horse listen F` | Writes down the words spoken in a recording or video, of any length |
 | `horse quit` | Stops the running horse and its engine |
 
 ## Use it from any app
@@ -175,6 +176,7 @@ tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, star
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
 tools/check-models.sh target/debug/horse /tmp/shots get:<repo> <id>  # a real download, then the restart
 tools/check-draw.sh target/debug/horse /tmp/shots "a lighthouse at dusk"  # a real picture, step by step
+tools/check-listen.sh target/debug/horse    # a minute of speech (made with piper) back into words
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```
