@@ -12,4 +12,5 @@ pub mod machine;
 pub mod models;
 pub mod router;
 pub mod scanner;
+pub mod sheets;
 pub mod speak;

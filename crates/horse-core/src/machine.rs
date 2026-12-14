@@ -190,6 +190,22 @@ fn parse_meminfo(txt: &str) -> u64 {
         .map_or(0, |kb| kb * 1024)
 }
 
+/// The processor's name and how many threads it runs at once, from /proc/cpuinfo.
+pub fn cpu() -> (String, usize) {
+    parse_cpu(&std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default())
+}
+
+fn parse_cpu(txt: &str) -> (String, usize) {
+    let field = |l: &str, k: &str| {
+        l.strip_prefix(k)
+            .and_then(|r| r.trim_start().strip_prefix(':'))
+            .map(|v| v.trim().to_string())
+    };
+    let name = txt.lines().find_map(|l| field(l, "model name"));
+    let threads = txt.lines().filter_map(|l| field(l, "processor")).count();
+    (name.unwrap_or_default(), threads)
+}
+
 pub fn detect() -> Machine {
     let ram = total_ram();
     let nv = run(
@@ -213,6 +229,16 @@ pub fn detect() -> Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_processor() {
+        let t = "processor\t: 0\nmodel name\t: 12th Gen Intel(R) Core(TM) i7-12700H\n\nprocessor\t: 1\nmodel name\t: 12th Gen Intel(R) Core(TM) i7-12700H\n";
+        assert_eq!(
+            parse_cpu(t),
+            ("12th Gen Intel(R) Core(TM) i7-12700H".into(), 2)
+        );
+        assert_eq!(parse_cpu(""), (String::new(), 0));
+    }
 
     #[test]
     fn reads_total_memory() {
