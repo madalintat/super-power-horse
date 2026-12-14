@@ -65,7 +65,7 @@ test('rest state shows one box and Ready', async () => {
   assert.equal(await page.locator('input#q').count(), 1);
   assert.equal(await page.locator('#q').getAttribute('placeholder'), 'What do you want?');
   assert.equal(await page.locator('.pick[aria-pressed="true"]').innerText(), 'Ask');
-  assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), ['Speak']);
+  assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), []);
   await page.screenshot({ path: `${SHOTS}/dropdown-rest.png` });
 });
 
@@ -757,4 +757,51 @@ test('a page that starts again makes sure no recording is left on', async () => 
   const page = await open(READY);
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'finish_record'));
   assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
+});
+
+/* Speak: the words typed in the box, said out loud */
+async function speaking(words = 'Dinner is at seven. Bring the bread.') {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Speak")');
+  await page.fill('#q', words);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.say);
+  return page;
+}
+
+test('Speak says what is typed, and Stop stops it', async () => {
+  const page = await open(READY);
+  await page.click('.pick:text("Speak")');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Type something to hear it');
+  await page.close();
+  const p = await speaking();
+  assert.equal((await calls(p, 'say'))[0][1].text, 'Dinner is at seven. Bring the bread.');
+  assert.equal(await p.locator('.asked').innerText(), 'Dinner is at seven. Bring the bread.');
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Waiting', text: 'Getting the voice ready, 12 of 270 MB' }));
+  assert.equal(await p.locator('.foot .detail').innerText(), 'Getting the voice ready, 12 of 270 MB');
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Speaking' }));
+  assert.equal(await p.locator('.foot .state').innerText(), 'Speaking');
+  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse work');
+  await p.click('#stop');
+  assert.equal((await calls(p, 'stop_speaking')).length, 1);
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await p.waitForSelector('.foot .state:text("Stopped")');
+  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse rest');
+});
+
+test('when it has been said, the box is ready for more', async () => {
+  const p = await speaking();
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Speaking' }));
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Done' }));
+  await p.waitForSelector('.foot .state:text("Said")');
+  assert.ok(await p.locator('#fresh').isVisible());
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'q');
+});
+
+test('a voice that cannot be made says why', async () => {
+  const p = await speaking();
+  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Could not play the sound.' }));
+  await p.waitForSelector('.foot .state:text("Not said")');
+  assert.equal(await p.locator('.foot .detail').innerText(), 'Could not play the sound.');
 });

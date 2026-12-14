@@ -5,6 +5,7 @@ mod listening;
 mod panel;
 mod pictures;
 mod shelf;
+mod speaking;
 mod start;
 
 use cmd::Cmd;
@@ -175,7 +176,13 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
     let tts = server.with_file_name("llama-tts");
     match out {
         Some(file) => speak::synthesize(&tts, &voice, text, file),
-        None => speak::speak(&tts, &voice, text, std::path::Path::new("pw-play")),
+        None => {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let s2 = stop.clone();
+            // Ctrl-C ends the sentence playing too, not only the program
+            let _ = ctrlc::set_handler(move || s2.store(true, std::sync::atomic::Ordering::SeqCst));
+            speak::speak(&tts, &voice, text, std::path::Path::new("pw-play"), &stop)
+        }
     }
 }
 

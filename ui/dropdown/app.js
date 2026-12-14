@@ -183,7 +183,7 @@ function finish(me, error) {
 
 /* Ask or Draw: what Enter does with the words */
 let mode = 'ask';
-const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture', listen: 'Drop a recording, or paste its path' };
+const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture', listen: 'Drop a recording, or paste its path', speak: 'Type something to hear it' };
 document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('click', () => {
   mode = b.dataset.mode;
   card.dataset.mode = mode;
@@ -208,6 +208,10 @@ $('.ask').addEventListener('submit', e => {
   if (mode === 'listen') {
     input.value = '';
     return hear(q);
+  }
+  if (mode === 'speak') {
+    input.value = '';
+    return say(q);
   }
   if (mode === 'draw') {
     input.value = '';
@@ -330,6 +334,41 @@ window.__TAURI__.event?.listen('tauri://drag-drop', e => {
   hear(path);
 });
 
+/* Speak: the words typed in the box, said out loud */
+let speakingNow = null;      // the words being said
+function say(text) {
+  const me = { done: false };
+  speakingNow = me;
+  pending = waitingFile = null;
+  drawing.clear();
+  shelf.hide();
+  clearTrace();
+  asked.textContent = text;
+  answer.textContent = '';
+  show('asking');
+  busy('speak', true);
+  foot('Speaking', 'Getting the voice ready');
+  const end = error => {
+    if (me.done || me !== speakingNow) return;
+    me.done = true;
+    speakingNow = null;
+    busy('speak', false);
+    show('answered');
+    if (error === 'Stopped.') foot('Stopped');
+    else if (error) foot('Not said', error);
+    else foot('Said');
+    input.focus();
+  };
+  const on = new Channel();
+  on.onmessage = p => {
+    if (me !== speakingNow) return;
+    if (p.kind === 'Waiting') return foot('Speaking', p.text);
+    if (p.kind === 'Speaking') return foot('Speaking');
+    end(p.kind === 'Failed' ? p.text : null);
+  };
+  invoke('say', { text, on }).catch(e => end(String(e)));
+}
+
 // a fresh conversation: also the way out of one grown too long for the model
 $('#record').addEventListener('click', () => {
   if (card.dataset.state === 'asking' || drawing.active) return;
@@ -374,6 +413,7 @@ shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
   if (drawing.active) return drawing.stop();
+  if (speakingNow) return invoke('stop_speaking');
   if (hearing?.recording) return hearing.finish(true);
   // before the microphone is on, Stop means never mind
   if (hearing?.mic && !hearing.opened) { hearing.cancelled = true; return invoke('finish_record', { keep: false }); }

@@ -123,8 +123,16 @@ pub fn synthesize(tts: &Path, voice: &Voice, text: &str, out: &Path) -> Result<(
     ))
 }
 
-/// Says `text` through `player` (pw-play), making the next sentence while one plays.
-pub fn speak(tts: &Path, voice: &Voice, text: &str, player: &Path) -> Result<(), String> {
+/// Says `text` through `player` (pw-play), making the next sentence while one plays;
+/// `stop` cuts the sentence playing off and says no more.
+pub fn speak(
+    tts: &Path,
+    voice: &Voice,
+    text: &str,
+    player: &Path,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     let scratch = crate::listen::Scratch::new()?;
     let pieces = sentences(text);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -133,6 +141,9 @@ pub fn speak(tts: &Path, voice: &Voice, text: &str, player: &Path) -> Result<(),
         // the maker owns the sender, so the player's loop ends when the maker does
         s.spawn(move || {
             for (i, piece) in pieces.iter().enumerate() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 let wav = scratch.path().join(format!("{i}.wav"));
                 let made = synthesize(tts, voice, piece, &wav).map(|_| wav);
                 let failed = made.is_err();
@@ -142,11 +153,25 @@ pub fn speak(tts: &Path, voice: &Voice, text: &str, player: &Path) -> Result<(),
             }
         });
         for made in rx {
+            if stop.load(Ordering::SeqCst) {
+                return Err("Stopped.".to_string());
+            }
             let wav = made?;
-            let played = Command::new(player)
+            let mut playing = Command::new(player)
                 .arg(&wav)
-                .status()
+                .spawn()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
+            let played = loop {
+                if let Some(s) = playing.try_wait().map_err(|e| e.to_string())? {
+                    break s;
+                }
+                if stop.load(Ordering::SeqCst) {
+                    let _ = playing.kill();
+                    let _ = playing.wait();
+                    return Err("Stopped.".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            };
             if !played.success() {
                 return Err("Could not play the sound.".to_string());
             }
@@ -159,6 +184,7 @@ pub fn speak(tts: &Path, voice: &Voice, text: &str, player: &Path) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -263,6 +289,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             &voice(d.path()),
             "The first sentence is right here. The second one comes after it. And a third.",
             &player,
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(
@@ -272,16 +299,60 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
     }
 
     #[test]
+    fn stop_cuts_the_sentence_off_and_says_no_more() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        // a player that takes a long time over each sentence
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'; sleep 30", log.display()),
+        );
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        let r = speak(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            "The first sentence is right here. The second one comes after it. And a third.",
+            &player,
+            &stop,
+        );
+        assert_eq!(r, Err("Stopped.".to_string()));
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "The first sentence is right here.|"
+        );
+    }
+
+    #[test]
     fn speak_without_a_player_says_so() {
         let d = tempfile::tempdir().unwrap();
         let player = fake(d.path(), "pw-play", "exit 1");
-        let e = speak(&fake_tts(d.path()), &voice(d.path()), "Hello.", &player).unwrap_err();
+        let e = speak(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            "Hello.",
+            &player,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
         assert!(e.starts_with("Could not play the sound"), "{e}");
         let e = speak(
             &fake_tts(d.path()),
             &voice(d.path()),
             "Hello.",
             &d.path().join("nowhere"),
+            &AtomicBool::new(false),
         )
         .unwrap_err();
         assert!(e.starts_with("Could not play the sound"), "{e}");
