@@ -14,6 +14,7 @@ mkdir -p "$T/config/super-power-horse"
 TALK=${4:+, \"aliases\": {\"talk\": \"$4\"\}}
 printf '{"gateway_port": %d, "key": "horse-check"%s}' $((20000 + $$ % 20000)) "$TALK" > "$T/config/super-power-horse/config.json"
 export XDG_CONFIG_HOME="$T/config"
+. "$(dirname "$0")/private-data.sh"
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$0/sway.conf" > "$0/sway.log" 2>&1 &

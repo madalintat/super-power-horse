@@ -17,6 +17,7 @@ unset WAYLAND_DISPLAY DISPLAY
 mkdir -p "$T/config/super-power-horse"
 printf '{"gateway_port": %d, "key": "horse-check"}' $((20000 + $$ % 20000)) > "$T/config/super-power-horse/config.json"
 export XDG_CONFIG_HOME="$T/config"
+. "$(dirname "$0")/private-data.sh"
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$0/sway.conf" > "$0/sway.log" 2>&1 &
