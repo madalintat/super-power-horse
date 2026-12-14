@@ -3,3 +3,4 @@ pub mod fit;
 pub mod gguf;
 pub mod hardware;
 pub mod scanner;
+pub mod machine;
