@@ -17,12 +17,13 @@ pub struct Running {
 /// engine, starts it and waits until it answers.
 pub fn start(
     cfg: &config::Config,
+    run: &std::path::Path,
     on_progress: &mut dyn FnMut(u64, u64),
     on_note: &mut dyn FnMut(&str),
 ) -> Result<Running, String> {
     let m = machine::detect();
     let (gateway, server) = open(cfg)?;
-    let (engine, _) = bring_up(cfg, &m, &gateway.routes, on_progress, on_note)?;
+    let (engine, _) = bring_up(cfg, &m, &gateway.routes, run, on_progress, on_note)?;
     Ok(Running {
         engine,
         gateway,
@@ -48,10 +49,12 @@ pub fn open(cfg: &config::Config) -> Result<(Gateway, tiny_http::Server), String
 
 /// Reads the models, starts the engine with them, waits until it answers, and
 /// points the address at it. Used at start and after a model is added.
+/// `run` holds the engine's preset and log.
 pub fn bring_up(
     cfg: &config::Config,
     m: &machine::Machine,
     routes: &std::sync::RwLock<gateway::Routes>,
+    run: &std::path::Path,
     on_progress: &mut dyn FnMut(u64, u64),
     on_note: &mut dyn FnMut(&str),
 ) -> Result<(Engine, Vec<models::LocalModel>), String> {
@@ -67,7 +70,7 @@ pub fn bring_up(
     }
     let bin = engines::ensure_llama(m, on_progress)?;
     on_note("Starting the engine...");
-    let mut engine = Engine::start(&bin, &list, &engines::data_root().join("run"))?;
+    let mut engine = Engine::start(&bin, &list, run)?;
     engine.wait_healthy(Duration::from_secs(60))?;
     *routes.write().unwrap() = gateway::Routes {
         aliases: config::merged_aliases(cfg, models::default_aliases(m.class, &list)),

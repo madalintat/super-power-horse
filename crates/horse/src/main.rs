@@ -7,7 +7,7 @@ mod shelf;
 mod start;
 
 use cmd::Cmd;
-use horse_core::{config, machine, models};
+use horse_core::{config, listen, machine, models};
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -81,7 +81,12 @@ fn serve(cfg: config::Config) -> Result<(), String> {
         gateway,
         server,
         ..
-    } = start::start(&cfg, &mut progress, &mut note)?;
+    } = start::start(
+        &cfg,
+        &horse_core::engines::data_root().join("run"),
+        &mut progress,
+        &mut note,
+    )?;
     let port = gateway.port;
     std::thread::spawn(move || gateway.serve_on(server));
     let (tx, rx) = mpsc::channel::<()>();
@@ -101,6 +106,56 @@ fn serve(cfg: config::Config) -> Result<(), String> {
     }
 }
 
+/// `horse listen <file>`: through the running app's address when it can
+/// listen, else through an engine of our own that stops when we are done.
+fn listen(file: &std::path::Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let cfg = config::load_or_create()?;
+    // our own engine's files, apart from a running app's
+    let run = listen::Scratch::new()?;
+    let mut own = None;
+    let port = if listen::can_listen(cfg.gateway_port, &cfg.key) {
+        cfg.gateway_port
+    } else {
+        // any free port: the usual one may belong to an older horse that cannot listen
+        let cfg = config::Config {
+            gateway_port: 0,
+            ..cfg.clone()
+        };
+        let mut shown = u64::MAX;
+        let mut progress = |done: u64, total: u64| {
+            if done >> 20 != shown {
+                shown = done >> 20;
+                eprint!("\rDownloading the engine: {shown} of {} MB", total >> 20);
+            }
+        };
+        let start::Running {
+            engine,
+            gateway,
+            server,
+        } = start::start(&cfg, run.path(), &mut progress, &mut |n| eprintln!("{n}"))?;
+        let port = server.server_addr().to_ip().map_or(0, |a| a.port());
+        std::thread::spawn(move || gateway.serve_on(server));
+        own = Some(engine); // dropped at the end, which stops it
+        port
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    let _ = ctrlc::set_handler(move || s2.store(true, Ordering::SeqCst));
+    let words = listen::listen(
+        file,
+        port,
+        &cfg.key,
+        "listen",
+        &mut |i, n| eprintln!("Listening, piece {i} of {n}..."),
+        &stop,
+    )?;
+    println!("{words}");
+    drop(own);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let result = cmd::parse(&args).and_then(|c| {
@@ -118,6 +173,7 @@ fn main() -> ExitCode {
             Cmd::Models => show_models(&config::load_or_create()?),
             Cmd::Key => println!("{}", config::load_or_create()?.key),
             Cmd::Serve => serve(config::load_or_create()?)?,
+            Cmd::Listen(file) => listen(&file)?,
             Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {
                 0 => {}
                 _ => return Err(String::new()),

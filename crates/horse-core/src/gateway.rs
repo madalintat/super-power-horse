@@ -91,6 +91,36 @@ pub fn stream_reply(
     w.flush()
 }
 
+/// A multipart form without its `name` field and without its closing line,
+/// and that field's value if it had one.
+fn without_field(body: &[u8], boundary: &str, name: &str) -> (Option<String>, Vec<u8>) {
+    let delim = format!("--{boundary}").into_bytes();
+    let wanted = format!("name=\"{name}\"");
+    let mut parts = Vec::new();
+    let mut rest = body;
+    while let Some(at) = rest.windows(delim.len()).position(|w| w == delim) {
+        parts.push(&rest[..at]);
+        rest = &rest[at + delim.len()..];
+    }
+    let mut value = None;
+    let mut out = Vec::new();
+    // parts[0] is what came before the first boundary; the closing `--` part is dropped
+    for part in parts.iter().skip(1) {
+        let (head, content) = match part.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(i) => (&part[..i], &part[i + 4..]),
+            None => (&part[..], &b""[..]),
+        };
+        if String::from_utf8_lossy(head).contains(&wanted) {
+            let v = content.strip_suffix(b"\r\n").unwrap_or(content);
+            value = Some(String::from_utf8_lossy(v).trim().to_string()).filter(|v| !v.is_empty());
+        } else {
+            out.extend_from_slice(&delim);
+            out.extend_from_slice(part);
+        }
+    }
+    (value, out)
+}
+
 impl Routes {
     /// Which model a request means: nothing means `talk`, an alias means its
     /// model, a model id means itself.
@@ -176,19 +206,30 @@ impl Gateway {
                 return;
             }
         }
+        self.forward(
+            req,
+            "/v1/chat/completions",
+            "application/json",
+            v.to_string().into_bytes(),
+        );
+    }
+
+    /// Sends the request on to the engine with the engine's own key, and the
+    /// answer back as it comes.
+    fn forward(&self, req: Request, path: &str, ctype: &str, body: Vec<u8>) {
         let (upstream, upstream_key) = {
             let r = self.routes.read().unwrap();
             (r.upstream, r.upstream_key.clone())
         };
-        let url = format!("http://127.0.0.1:{upstream}/v1/chat/completions");
+        let url = format!("http://127.0.0.1:{upstream}{path}");
         // No read timeout: a careful model can think for minutes before writing.
         let res = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .build()
             .post(&url)
             .set("Authorization", &format!("Bearer {upstream_key}"))
-            .set("Content-Type", "application/json")
-            .send_string(&v.to_string());
+            .set("Content-Type", ctype)
+            .send_bytes(&body);
         let upstream = match res {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(e) => {
@@ -202,6 +243,48 @@ impl Gateway {
             .unwrap_or("application/json")
             .to_string();
         let _ = stream_reply(req, status, &ctype, upstream.into_reader());
+    }
+
+    /// A sound file to turn into words: the form's model (`listen` when none)
+    /// is swapped for the model id, everything else goes on untouched.
+    fn transcribe(&self, mut req: Request) {
+        let ctype = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Content-Type"))
+            .map(|h| h.value.to_string())
+            .unwrap_or_default();
+        let Some(boundary) = ctype
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("boundary="))
+            .map(|b| b.trim_matches('"').to_string())
+        else {
+            let _ = req.respond(error(400, "Send the sound as a multipart form."));
+            return;
+        };
+        let mut body = Vec::new();
+        if req
+            .as_reader()
+            .take(MAX_BODY)
+            .read_to_end(&mut body)
+            .is_err()
+        {
+            let _ = req.respond(error(400, "The request could not be read."));
+            return;
+        }
+        let (asked, mut out) = without_field(&body, &boundary, "model");
+        let id = match self.resolve(Some(asked.as_deref().unwrap_or("listen"))) {
+            Ok(id) => id,
+            Err(msg) => {
+                let _ = req.respond(error(404, &msg));
+                return;
+            }
+        };
+        out.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{id}\r\n--{boundary}--\r\n")
+                .as_bytes(),
+        );
+        self.forward(req, "/v1/audio/transcriptions", &ctype, out);
     }
 
     fn handle(&self, req: Request) {
@@ -222,6 +305,7 @@ impl Gateway {
                 let _ = req.respond(json_reply(200, &self.models()));
             }
             (Method::Post, "/v1/chat/completions") => self.chat(req),
+            (Method::Post, "/v1/audio/transcriptions") => self.transcribe(req),
             _ => {
                 let _ = req.respond(error(404, "Nothing lives at this path."));
             }
@@ -295,7 +379,14 @@ mod tests {
             for mut req in server.incoming_requests() {
                 let mut body = String::new();
                 req.as_reader().read_to_string(&mut body).unwrap();
-                let mut v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let mut v: serde_json::Value = serde_json::from_str(&body)
+                    .unwrap_or_else(|_| serde_json::json!({ "_raw": body }));
+                v["_path"] = serde_json::json!(req.url());
+                v["_type"] = serde_json::json!(req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Content-Type"))
+                    .map(|h| h.value.to_string()));
                 let auth = req
                     .headers()
                     .iter()
@@ -326,8 +417,13 @@ mod tests {
                 aliases: BTreeMap::from([
                     ("talk".into(), "minicpm5-15b-a2.5b".into()),
                     ("quick".into(), "lfm3-1.7b".into()),
+                    ("listen".into(), "cohere-transcribe-nano".into()),
                 ]),
-                ids: vec!["minicpm5-15b-a2.5b".into(), "lfm3-1.7b".into()],
+                ids: vec![
+                    "minicpm5-15b-a2.5b".into(),
+                    "lfm3-1.7b".into(),
+                    "cohere-transcribe-nano".into(),
+                ],
                 upstream,
                 upstream_key: "engine-secret".into(),
             })),
@@ -527,6 +623,73 @@ mod tests {
         r.read_to_string(&mut rest).unwrap();
         assert!(rest.contains("\"n\":3"));
     }
+    /// A form with these fields (name, value) and a sound file.
+    fn form(fields: &[(&str, &str)]) -> String {
+        let mut b = String::new();
+        for (k, v) in fields {
+            b += &format!("--XyZ\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n");
+        }
+        b + "--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF-sound\r\n--XyZ--\r\n"
+    }
+    fn transcribe(g: &Gateway, body: &str) -> Reply {
+        let r = ureq::post(&format!(
+            "http://127.0.0.1:{}/v1/audio/transcriptions",
+            g.port
+        ))
+        .set("Authorization", &format!("Bearer {}", g.key))
+        .set("Content-Type", "multipart/form-data; boundary=XyZ");
+        match r.send_string(body) {
+            Ok(x) | Err(ureq::Error::Status(_, x)) => Reply {
+                status: x.status(),
+                body: x.into_string().unwrap(),
+            },
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn listen_reaches_the_speech_model_with_the_sound_intact() {
+        let (g, up) = start_pair();
+        let r = transcribe(&g, &form(&[("model", "listen"), ("language", "en")]));
+        assert_eq!(r.status, 200);
+        let got = up.last_body();
+        assert_eq!(got["_path"], "/v1/audio/transcriptions");
+        assert_eq!(got["_auth"], "Bearer engine-secret");
+        assert_eq!(got["_type"], "multipart/form-data; boundary=XyZ");
+        let raw = got["_raw"].as_str().unwrap();
+        assert!(
+            raw.contains("name=\"model\"\r\n\r\ncohere-transcribe-nano\r\n"),
+            "{raw}"
+        );
+        assert!(!raw.contains("\r\nlisten\r\n"), "{raw}");
+        assert!(raw.contains("name=\"language\"\r\n\r\nen\r\n"));
+        assert!(raw.contains("RIFF-sound\r\n--XyZ"));
+        assert!(raw.ends_with("--XyZ--\r\n"), "{raw}");
+    }
+
+    #[test]
+    fn no_model_in_the_form_means_listen() {
+        let (g, up) = start_pair();
+        assert_eq!(transcribe(&g, &form(&[])).status, 200);
+        let raw = up.last_body()["_raw"].as_str().unwrap().to_string();
+        assert!(raw.contains("cohere-transcribe-nano"), "{raw}");
+    }
+
+    #[test]
+    fn unknown_speech_model_is_404() {
+        let (g, up) = start_pair();
+        let r = transcribe(&g, &form(&[("model", "whisper-9")]));
+        assert_eq!(r.status, 404);
+        assert_eq!(up.calls(), 0);
+        let r = ureq::post(&format!(
+            "http://127.0.0.1:{}/v1/audio/transcriptions",
+            g.port
+        ))
+        .set("Authorization", &format!("Bearer {}", g.key))
+        .send_string("not a form");
+        assert!(matches!(r, Err(ureq::Error::Status(400, _))));
+    }
+
     #[test]
     fn health_needs_no_key() {
         let (g, _) = start_pair();

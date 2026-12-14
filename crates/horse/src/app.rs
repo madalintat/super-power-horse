@@ -2,7 +2,7 @@
 //! the panel under the bar, and the commands the panel's page calls.
 use crate::{panel, start};
 use horse_core::ask::{self, Asking, Piece};
-use horse_core::config;
+use horse_core::{config, engines};
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -214,8 +214,14 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
                 } else {
                     config::load_or_create().unwrap_or(cfg.clone())
                 };
-                let (engine, models) =
-                    start::bring_up(&cfg, &machine, &routes, &mut progress, &mut note)?;
+                let (engine, models) = start::bring_up(
+                    &cfg,
+                    &machine,
+                    &routes,
+                    &engines::data_root().join("run"),
+                    &mut progress,
+                    &mut note,
+                )?;
                 shared.shelf.set(routes.clone(), &machine, models, &cfg);
                 Ok(engine)
             },
