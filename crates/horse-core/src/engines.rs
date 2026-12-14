@@ -7,7 +7,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const LLAMA_BUILD: &str = "b13171";
+/// b13265 is the first official build we found that loads Cohere Transcribe (Listen).
+pub const LLAMA_BUILD: &str = "b13265";
 /// stable-diffusion.cpp, for Draw. Its Linux builds are Vulkan or CPU (no CUDA).
 pub const SD_BUILD: &str = "master-1243-999f489";
 
@@ -476,6 +477,6 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stderr).to_string()
             + &String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("13171"), "{text}");
+        assert!(text.contains(&LLAMA_BUILD[1..]), "{text}");
     }
 }
