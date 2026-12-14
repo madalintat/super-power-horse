@@ -316,6 +316,15 @@ fn tray_thread(app: AppHandle) {
 
 pub(crate) fn quit(app: &AppHandle) {
     let shared = app.state::<Shared>();
+    // a recording or its writing down ends first, so no recording is left on disk
+    drop(shared.recorder.lock().unwrap().take());
+    if let Some(s) = shared.listening.lock().unwrap().as_ref() {
+        s.store(true, Ordering::SeqCst);
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while shared.listening.lock().unwrap().is_some() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     if let (Some(tx), Some(rx)) = (
         shared.engine.lock().unwrap().take(),
         shared.done.lock().unwrap().take(),

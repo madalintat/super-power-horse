@@ -701,7 +701,7 @@ test('recording shows a clock, and Stop writes it down', async () => {
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
   await page.screenshot({ path: `${SHOTS}/dropdown-recording.png` });
   await page.click('#stop');
-  assert.deepEqual((await calls(page, 'finish_record'))[0][1], { keep: true });
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: true });
   assert.equal((await calls(page, 'stop_listen')).length, 0);
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Piece', done: 1, total: 1 }));
   assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
@@ -714,7 +714,8 @@ test('recording shows a clock, and Stop writes it down', async () => {
 test('Cancel throws a recording away and goes back to the box', async () => {
   const page = await recording();
   await page.click('#cancel');
-  assert.deepEqual((await calls(page, 'finish_record'))[0][1], { keep: false });
+  assert.equal((await calls(page, 'finish_record')).length, 2);
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Cancelled. The recording was thrown away.' }));
   await page.waitForSelector('.card[data-state="rest"]');
   assert.equal(await page.locator('.foot .state').innerText(), 'Ready');
@@ -726,4 +727,34 @@ test('a microphone that will not open says why', async () => {
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Nothing was recorded. no source' }));
   await page.waitForSelector('.foot .state:text("Not written down")');
   assert.equal(await page.locator('.foot .detail').innerText(), 'Nothing was recorded. no source');
+});
+
+test('once the words are being written down, the clock and Cancel go', async () => {
+  const page = await recording();
+  // the app ended the recording itself (its time limit), and says so by writing it down
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Piece', done: 1, total: 2 }));
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Piece 1 of 2');
+  assert.ok(!(await page.locator('#cancel').isVisible()));
+  await page.click('#stop');
+  assert.equal((await calls(page, 'stop_listen')).length, 1, 'Stop now stops the writing down');
+  assert.equal((await calls(page, 'finish_record')).length, 1, 'only the one every page makes when it starts');
+});
+
+test('Stop before the microphone opens is a cancel, never a lost recording later', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Listen")');
+  await page.click('#record');
+  await page.click('#stop');
+  assert.equal((await calls(page, 'finish_record')).length, 2);
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
+  assert.equal((await calls(page, 'stop_listen')).length, 0);
+});
+
+test('a page that starts again makes sure no recording is left on', async () => {
+  const page = await open(READY);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'finish_record'));
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
 });

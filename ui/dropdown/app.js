@@ -297,6 +297,8 @@ function writeDown(title, command, args, mic = false) {
   on.onmessage = p => {
     if (me !== hearing) return;
     if (p.kind === 'Recording') {
+      me.opened = true;
+      if (me.cancelled) return;
       me.recording = true;
       card.dataset.recording = 'yes';
       const t0 = Date.now();
@@ -309,6 +311,7 @@ function writeDown(title, command, args, mic = false) {
       return;
     }
     if (p.kind === 'Piece') {
+      stopClock();  // the recording is over (Stop, or the app's time limit): now it is written down
       if (selftest === 'listening') invoke('selftest_step', { step: `piece ${p.done} of ${p.total}` });
       return foot('Listening', `Piece ${p.done} of ${p.total}`);
     }
@@ -372,6 +375,8 @@ shelf.onBack = () => input.focus();
 $('#stop').addEventListener('click', () => {
   if (drawing.active) return drawing.stop();
   if (hearing?.recording) return hearing.finish(true);
+  // before the microphone is on, Stop means never mind
+  if (hearing?.mic && !hearing.opened) { hearing.cancelled = true; return invoke('finish_record', { keep: false }); }
   if (hearing) return invoke('stop_listen');
   if (!current) return;
   current.stopped = true;
@@ -426,4 +431,6 @@ window.horseAsk = q => { input.value = q; $('.ask').requestSubmit(); };
 
 input.focus();
 placeCard(card, invoke);
+// a page started again (a reload) must not leave a recording on that it cannot see
+invoke('finish_record', { keep: false });
 invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; }).finally(poll);

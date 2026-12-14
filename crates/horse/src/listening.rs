@@ -134,6 +134,8 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
                 let keep = keep_rx
                     .recv_timeout(LONGEST)
                     .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout));
+                // decided: a Cancel from now on stops the writing down instead (finish_record)
+                app.state::<Shared>().recorder.lock().unwrap().take();
                 if !keep {
                     return Err("Cancelled. The recording was thrown away.".to_string());
                 }
@@ -165,8 +167,19 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
 #[tauri::command]
 pub fn finish_record(keep: bool, app: tauri::AppHandle) {
     use tauri::Manager;
-    if let Some(tx) = app.state::<Shared>().recorder.lock().unwrap().take() {
-        let _ = tx.send(keep);
+    let shared = app.state::<Shared>();
+    let recorder = shared.recorder.lock().unwrap().take();
+    match recorder {
+        Some(tx) => {
+            let _ = tx.send(keep);
+        }
+        // the recording already ended by itself: a Cancel stops its writing down
+        None if !keep => {
+            if let Some(s) = shared.listening.lock().unwrap().as_ref() {
+                s.store(true, Ordering::SeqCst);
+            }
+        }
+        None => {}
     }
 }
 

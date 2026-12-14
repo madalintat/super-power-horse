@@ -10,12 +10,21 @@ BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); DO="record:20"; SPEECH=$(realpath
 # exist would make pw-record fall back to the real microphone, so it is checked.
 REAL=$XDG_RUNTIME_DIR
 export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=horse_check_mic
+M1= M2= PLAY= T=
+# cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
+cleanup() {
+  [ -n "$PLAY" ] && { pkill -P "$PLAY" 2>/dev/null; kill "$PLAY" 2>/dev/null; } || true
+  [ -n "$M2" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M2" || true
+  [ -n "$M1" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M1" || true
+  [ -n "$T" ] && { for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; rm -rf "$T"; } || true
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 M1=$(pactl load-module module-null-sink sink_name=horse_check sink_properties=device.description=horse-check)
 M2=$(pactl load-module module-remap-source master=horse_check.monitor source_name=horse_check_mic source_properties=device.description=horse-check-mic)
-pactl list short sources | grep -q "horse_check_mic" || { echo "FAIL: no virtual microphone"; pactl unload-module $M2; pactl unload-module $M1; exit 1; }
+pactl list short sources | grep -q "horse_check_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
 ( while :; do pw-play --target horse_check "$SPEECH" 2>/dev/null || exit; done ) & PLAY=$!
 mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
-trap 'pkill -P $PLAY 2>/dev/null; kill $PLAY 2>/dev/null; XDG_RUNTIME_DIR=$REAL pactl unload-module $M2; XDG_RUNTIME_DIR=$REAL pactl unload-module $M1; for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; rm -rf "$T"' EXIT
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
 export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="$DO"
 unset WAYLAND_DISPLAY DISPLAY

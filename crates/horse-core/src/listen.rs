@@ -290,6 +290,12 @@ impl Mic {
     pub fn finish(mut self) -> Result<(Scratch, PathBuf), String> {
         // INT, as Ctrl-C would: pw-record then finishes the file properly
         unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        // a recorder stuck on PipeWire may never answer INT: it gets three seconds
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while matches!(self.child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
         let _ = self.child.wait();
         let heard = std::fs::metadata(&self.file).map(|m| m.len()).unwrap_or(0);
         if heard <= 44 {
@@ -660,6 +666,24 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         std::thread::sleep(std::time::Duration::from_millis(200));
         let e = mic.finish().unwrap_err();
         assert!(e.starts_with("Nothing was recorded."), "{e}");
+    }
+
+    #[test]
+    fn a_recorder_that_will_not_stop_is_ended_anyway() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = fake_recorder(
+            d.path(),
+            r#"for f; do :; done; trap '' INT; printf 'RIFF%064d' 0 > "$f"; while :; do sleep 0.05; done"#,
+        );
+        let mic = Mic::start(&rec, None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let t = std::time::Instant::now();
+        let _ = mic.finish();
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
