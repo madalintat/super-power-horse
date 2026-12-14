@@ -12,6 +12,7 @@ let status = { kind: 'Starting', text: '' };
 let pending = null;          // a question asked before the engine was ready
 let messages = [];           // the conversation, as [role, text]
 let current = null;          // { stopped } for the answer being written
+let selftest = null;         // set only by the end-to-end check (HORSE_SELFTEST=ask:<question>)
 const MAX_TURNS = 10;
 
 /* the horse: ink and still at rest, pen blue and running at work */
@@ -52,6 +53,10 @@ async function poll() {
     setWorking(false);
     foot('Could not start', status.text);
     return setTimeout(poll, 2000);
+  }
+  if (selftest?.startsWith('ask:')) {
+    pending = selftest.slice(4);
+    selftest = 'asked';
   }
   if (pending) {
     const q = pending;
@@ -105,6 +110,10 @@ function finish(me, error) {
     const seed = (me.words.length * 7919 + Date.now()) % 100000;
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
+  }
+  if (selftest === 'asked') {
+    invoke('selftest_step', { step: 'done' });
+    setTimeout(() => invoke('selftest_step', { step: 'quit' }), 4000);
   }
 }
 
@@ -177,4 +186,4 @@ drawTrace(saved || 1878, false);
 window.horseAsk = q => { input.value = q; $('.ask').requestSubmit(); };
 
 input.focus();
-poll();
+invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; }).finally(poll);

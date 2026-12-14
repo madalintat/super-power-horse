@@ -8,13 +8,25 @@ Super Power Horse reads your machine, fetches the right engine for it, finds the
 
 ![The look: your computer at work, drawn in pen, line by line](docs/design/dropdown.png)
 
-<sub>The design direction. The app is being built in slices; the screens above come in slice 2.</sub>
+<sub>The design direction. The real dropdown, running, is below.</sub>
 
 ---
 
 ## What works today
 
-Slice 1 of 9: the engine core and the local address, as a command.
+Slices 1 and 2 of 9: the engine, the local address, and the dropdown.
+
+<img src="docs/design/screens/dropdown-card.png" width="344" align="right" alt="The dropdown after a real answer from a local model: the question, the answer, the pen trace, and the horse standing still">
+
+**The dropdown.** Run `horse` and the horse appears in your bar. Click it, or run `horse toggle` from a hotkey, and a sheet drops under the bar. Type, press Enter, and the answer is written onto the sheet while the horse gallops in the bar and on the page. When it is done the horse stands still and the answer leaves its own pen trace. Esc or a click anywhere else puts the sheet away; the answer keeps coming while it is hidden.
+
+The screenshot is the real thing: a 15B model on a 4 GB laptop card, taken by the end-to-end check.
+
+Ask a question before the engine is ready and it waits for it, it never fails. Quit from the tray stops the engine too.
+
+<br clear="right">
+
+**The command line**, for scripts and for every other app:
 
 ```console
 $ horse machine
@@ -42,17 +54,22 @@ That is a 15B model answering at about 39 words a second on a 4 GB laptop graphi
 
 You need Linux on x86-64, [Rust](https://rustup.rs), and some GGUF models in `~/models`. An NVIDIA or AMD graphics card makes it fast; without one it runs on the processor.
 
+The app also needs WebKitGTK 4.1 and gtk-layer-shell (`sudo pacman -S webkit2gtk-4.1 gtk-layer-shell` on Arch), and a desktop that has layer-shell: Hyprland, Sway, KDE and most wlroots desktops do. GNOME gets its own fallback in a later slice.
+
 ```sh
 git clone https://github.com/madalintat/super-power-horse
 cd super-power-horse
 cargo build --release
-./target/release/horse serve
+./target/release/horse          # the horse in your bar
+./target/release/horse serve    # or just the address, no window
 ```
 
 On first run `horse serve` downloads the official [llama.cpp](https://github.com/ggml-org/llama.cpp) build for your machine (CUDA, Vulkan or CPU), checks it against the fingerprint GitHub publishes, and starts it. If you already use llama.cpp's router with `~/.config/llama/models.ini`, your models and their settings are picked up as they are. Nothing is downloaded twice.
 
 | Command | What it does |
 |---|---|
+| `horse` | The horse in your bar, with the dropdown |
+| `horse toggle` | Opens or closes the dropdown (bind it to a key) |
 | `horse machine` | What this computer has, in plain words |
 | `horse models` | The models here and the names you can call them by |
 | `horse key` | The key other apps need |
@@ -113,7 +130,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | | Slice | |
 |---|---|---|
 | ✓ | 1. Core and the local address | Talk, from the command line and any app |
-| | 2. The dropdown | A panel under your top bar: one box, Ask, Draw, Listen, Speak |
+| ✓ | 2. The dropdown | A panel under your top bar: one box, Ask today; Draw, Listen and Speak as their slices land |
 | | 3. Draw | Pictures with stable-diffusion.cpp, hatched in as they form |
 | | 4. Listen | Recordings and the microphone into words |
 | | 5. The full app | Every conversation, picture and recording as a sheet |
@@ -135,17 +152,22 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 80 tests, no network, no GPU needed
+cargo test --workspace                          # 95 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown page, in a real browser
+tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
+tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ```
 crates/horse-core   machine, models, engines, router, gateway, config
-crates/horse        the horse command
+crates/horse        the horse app and command: tray, panel, engine thread
+ui/dropdown         the dropdown page: plain HTML, CSS and JS, Rethink Sans bundled
+assets/horse        the horse, traced from Muybridge's 1878 photographs
 docs/specs          what it is and why
 docs/plans          how each slice is built
-spikes/             throwaway experiments (the layer-shell dropdown)
+spikes/             throwaway experiments
 ```
 
 Super Power Horse stands on [llama.cpp](https://github.com/ggml-org/llama.cpp) and, from slice 3, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).

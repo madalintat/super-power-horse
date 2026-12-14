@@ -14,7 +14,7 @@ CONF
 export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 unset WAYLAND_DISPLAY DISPLAY
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
-  trap "kill \$(jobs -p) 2>/dev/null; sleep 1" EXIT
+  trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$0/sway.conf" > "$0/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
   export WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland

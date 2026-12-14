@@ -100,6 +100,21 @@ fn stop(state: State<Shared>) {
     }
 }
 
+fn selftest() -> Option<String> {
+    std::env::var("HORSE_SELFTEST").ok()
+}
+
+/// The end-to-end check's hook: with HORSE_SELFTEST unset the page gets nothing and this does nothing.
+#[tauri::command]
+fn selftest_step(step: String, app: AppHandle) -> Option<String> {
+    selftest()?;
+    eprintln!("selftest: {step}");
+    if step == "quit" {
+        quit(&app);
+    }
+    selftest()
+}
+
 /// Runs the engine for as long as the app runs, and stops it on Quit.
 fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()>) {
     std::thread::spawn(move || {
@@ -174,6 +189,12 @@ fn tray_thread(app: AppHandle) {
             } else {
                 STILL
             };
+            if selftest().is_some() {
+                eprintln!(
+                    "selftest: tray {}",
+                    if working { "gallop" } else { "still" }
+                );
+            }
             frame += 1;
             was_working = working;
             let a = app.clone();
@@ -214,7 +235,13 @@ pub fn run(open: bool) {
             busy: AtomicUsize::new(0),
             quit: Mutex::new(Some((quit_tx, done_rx))),
         })
-        .invoke_handler(tauri::generate_handler![hide_panel, status, ask, stop])
+        .invoke_handler(tauri::generate_handler![
+            hide_panel,
+            status,
+            ask,
+            stop,
+            selftest_step
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             panel::install(&app.get_webview_window("panel").expect("panel window"))?;
