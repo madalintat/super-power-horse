@@ -29,7 +29,8 @@ pub fn render_preset(models: &[LocalModel]) -> String {
 
 /// Router flags: loopback only, one model loaded at a time, the memory-saving
 /// defaults, and models unloaded after 10 idle minutes.
-pub fn router_args(preset: &Path, port: u16) -> Vec<String> {
+/// `key` locks the engine so only the gateway can use it.
+pub fn router_args(preset: &Path, port: u16, key: &str) -> Vec<String> {
     [
         "--models-preset",
         &preset.to_string_lossy(),
@@ -50,6 +51,8 @@ pub fn router_args(preset: &Path, port: u16) -> Vec<String> {
         "127.0.0.1",
         "--port",
         &port.to_string(),
+        "--api-key",
+        key,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -67,6 +70,8 @@ pub fn free_port() -> u16 {
 pub struct Engine {
     child: Child,
     pub port: u16,
+    /// Secret the gateway sends; nothing else on the machine knows it.
+    pub key: String,
     log: PathBuf,
 }
 
@@ -81,11 +86,13 @@ impl Engine {
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let port = free_port();
         let mut cmd = Command::new(bin);
-        cmd.args(router_args(&preset, port))
+        let key = crate::gateway::new_key();
+        cmd.args(router_args(&preset, port, &key))
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
         // The engine dies with us even if we are killed without a chance to clean up.
+        // PDEATHSIG follows the thread that spawns it: start engines from a long-lived thread.
         unsafe {
             cmd.pre_exec(|| {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
@@ -95,7 +102,12 @@ impl Engine {
         let child = cmd
             .spawn()
             .map_err(|e| format!("Could not start the engine: {e}"))?;
-        Ok(Engine { child, port, log })
+        Ok(Engine {
+            child,
+            port,
+            key,
+            log,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -176,7 +188,7 @@ mod tests {
 
     #[test]
     fn args_bind_loopback_and_carry_defaults() {
-        let a = router_args(Path::new("/p.ini"), 5000).join(" ");
+        let a = router_args(Path::new("/p.ini"), 5000, "horse-k").join(" ");
         for want in [
             "--models-preset /p.ini",
             "--host 127.0.0.1",
@@ -188,6 +200,7 @@ mod tests {
             "--jinja",
             "--fit on",
             "--sleep-idle-seconds 600",
+            "--api-key horse-k",
         ] {
             assert!(a.contains(want), "{want}");
         }
@@ -239,6 +252,24 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut e = Engine::start(&fake_bin(d.path(), "exec sleep 5"), &[], d.path()).unwrap();
         assert!(e.check().is_ok());
+    }
+
+    #[test]
+    fn each_engine_gets_a_fresh_secret() {
+        let d = tempfile::tempdir().unwrap();
+        let a = Engine::start(
+            &fake_bin(d.path(), "exec sleep 5"),
+            &[],
+            &d.path().join("a"),
+        )
+        .unwrap();
+        let b = Engine::start(
+            &fake_bin(d.path(), "exec sleep 5"),
+            &[],
+            &d.path().join("b"),
+        )
+        .unwrap();
+        assert!(a.key.starts_with("horse-") && a.key != b.key);
     }
 
     #[test]

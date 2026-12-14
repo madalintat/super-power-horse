@@ -1,5 +1,6 @@
 //! `horse`: run every kind of AI on this computer. Slice 1 is the command line.
 use horse_core::{config, engines, gateway::Gateway, machine, models, router::Engine};
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -71,6 +72,20 @@ fn serve(cfg: config::Config) -> Result<(), String> {
             cfg.models_dir.display()
         ));
     }
+    let mut gw = Gateway {
+        port: cfg.gateway_port,
+        key: cfg.key.clone(),
+        aliases: Default::default(),
+        ids: vec![],
+        upstream: 0,
+        upstream_key: String::new(),
+    };
+    let server = gw.listen().map_err(|e| {
+        format!(
+            "Could not open the address on port {}: {e}. Is horse already running?",
+            cfg.gateway_port
+        )
+    })?;
     let mut downloading = false;
     let bin = engines::ensure_llama(&m, &mut |done, total| {
         downloading = true;
@@ -79,6 +94,7 @@ fn serve(cfg: config::Config) -> Result<(), String> {
             done >> 20,
             total >> 20
         );
+        let _ = std::io::stdout().flush();
     })?;
     if downloading {
         println!();
@@ -87,23 +103,12 @@ fn serve(cfg: config::Config) -> Result<(), String> {
     println!("Starting the engine...");
     engine.wait_healthy(Duration::from_secs(60))?;
 
-    let aliases = config::merged_aliases(&cfg, models::default_aliases(m.class, &list));
-    let gw = Gateway {
-        port: cfg.gateway_port,
-        key: cfg.key.clone(),
-        aliases,
-        ids: list.iter().map(|m| m.id.clone()).collect(),
-        upstream: engine.port,
-    };
+    gw.aliases = config::merged_aliases(&cfg, models::default_aliases(m.class, &list));
+    gw.ids = list.iter().map(|m| m.id.clone()).collect();
+    gw.upstream = engine.port;
+    gw.upstream_key = engine.key.clone();
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
-    let gw_tx = tx.clone();
-    std::thread::spawn(move || {
-        let port = gw.port;
-        let r = gw
-            .serve()
-            .map_err(|e| format!("Could not open the address on port {port}: {e}"));
-        let _ = gw_tx.send(r);
-    });
+    std::thread::spawn(move || gw.serve_on(server));
     ctrlc::set_handler(move || {
         let _ = tx.send(Ok(()));
     })

@@ -17,6 +17,7 @@ pub struct Gateway {
     pub aliases: BTreeMap<String, String>,
     pub ids: Vec<String>,
     pub upstream: u16,
+    pub upstream_key: String,
 }
 
 pub fn new_key() -> String {
@@ -154,6 +155,7 @@ impl Gateway {
             .timeout_connect(Duration::from_secs(5))
             .build()
             .post(&url)
+            .set("Authorization", &format!("Bearer {}", self.upstream_key))
             .set("Content-Type", "application/json")
             .send_string(&v.to_string());
         let upstream = match res {
@@ -195,16 +197,24 @@ impl Gateway {
         }
     }
 
-    /// Serves on 127.0.0.1 until the process ends; one thread per request.
+    /// Claims the address on 127.0.0.1, so a busy port fails before anything else starts.
+    pub fn listen(&self) -> std::io::Result<tiny_http::Server> {
+        tiny_http::Server::http(("127.0.0.1", self.port)).map_err(std::io::Error::other)
+    }
+
+    /// Serves until the process ends; one thread per request.
     pub fn serve(self) -> std::io::Result<()> {
-        let server =
-            tiny_http::Server::http(("127.0.0.1", self.port)).map_err(std::io::Error::other)?;
+        let server = self.listen()?;
+        self.serve_on(server);
+        Ok(())
+    }
+
+    pub fn serve_on(self, server: tiny_http::Server) {
         let me = Arc::new(self);
         for req in server.incoming_requests() {
             let me = me.clone();
             std::thread::spawn(move || me.handle(req));
         }
-        Ok(())
     }
 }
 
@@ -254,7 +264,13 @@ mod tests {
             for mut req in server.incoming_requests() {
                 let mut body = String::new();
                 req.as_reader().read_to_string(&mut body).unwrap();
-                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let mut v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let auth = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.to_string());
+                v["_auth"] = serde_json::json!(auth);
                 let stream = v["stream"] == true;
                 rec.0.lock().unwrap().push(v);
                 if stream {
@@ -278,6 +294,7 @@ mod tests {
             ]),
             ids: vec!["minicpm5-15b-a2.5b".into(), "lfm3-1.7b".into()],
             upstream,
+            upstream_key: "engine-secret".into(),
         };
         let run = g.clone();
         std::thread::spawn(move || run.serve());
@@ -322,6 +339,28 @@ mod tests {
             key,
             Some(body),
         )
+    }
+
+    #[test]
+    fn the_engine_gets_its_own_key_not_the_clients() {
+        let (g, up) = start_pair();
+        post(&g, Some(&g.key), CHAT);
+        assert_eq!(up.last_body()["_auth"], "Bearer engine-secret");
+    }
+
+    #[test]
+    fn listen_on_a_busy_port_fails_at_once() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let g = Gateway {
+            port,
+            key: new_key(),
+            aliases: BTreeMap::new(),
+            ids: vec![],
+            upstream: 1,
+            upstream_key: String::new(),
+        };
+        assert!(g.listen().is_err());
     }
 
     #[test]
