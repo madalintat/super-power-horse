@@ -3,6 +3,7 @@
 use crate::hub::{self, Fit, HubFile, Pick};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const VOICE_REPO: &str = "ggml-org/Kokoro-82M-GGUF";
 /// The voice's two files: name, size and sha256, as Hugging Face publishes them.
@@ -89,13 +90,24 @@ pub fn sentences(text: &str) -> Vec<String> {
 
 /// Writes `text` spoken into the WAV file `out`, which must not exist yet.
 pub fn synthesize(tts: &Path, voice: &Voice, text: &str, out: &Path) -> Result<(), String> {
+    synthesize_until(tts, voice, text, out, &AtomicBool::new(false))
+}
+
+/// `synthesize`, ended at once (and its half-made file removed) when `stop` is set.
+pub fn synthesize_until(
+    tts: &Path,
+    voice: &Voice,
+    text: &str,
+    out: &Path,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     if out.exists() {
         return Err(format!(
             "{} is already there. Nothing was changed.",
             out.display()
         ));
     }
-    let ran = Command::new(tts)
+    let mut ran = Command::new(tts)
         .arg("-m")
         .arg(&voice.model)
         .arg("-mm")
@@ -105,13 +117,34 @@ pub fn synthesize(tts: &Path, voice: &Voice, text: &str, out: &Path) -> Result<(
         .args(["--device", "none", "-ngl", "0"])
         // the graphics card is for talk and pictures; also keeps CUDA from taking room on it
         .env("CUDA_VISIBLE_DEVICES", "")
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Could not start the voice engine: {e}"))?;
-    if ran.status.success() && out.is_file() {
+    // read what it says as it goes, so a talkative engine never blocks on a full pipe
+    let mut err = ran.stderr.take().expect("piped");
+    let said = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut s);
+        s
+    });
+    let status = loop {
+        if let Some(st) = ran.try_wait().map_err(|e| e.to_string())? {
+            break st;
+        }
+        if stop.load(Ordering::SeqCst) {
+            let _ = ran.kill();
+            let _ = ran.wait();
+            let _ = std::fs::remove_file(out);
+            return Err("Stopped.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    if status.success() && out.is_file() {
         return Ok(());
     }
     let _ = std::fs::remove_file(out);
-    let log = String::from_utf8_lossy(&ran.stderr);
+    let log = said.join().unwrap_or_default();
     let said = log
         .lines()
         .rev()
@@ -130,9 +163,8 @@ pub fn speak(
     voice: &Voice,
     text: &str,
     player: &Path,
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &AtomicBool,
 ) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
     let scratch = crate::listen::Scratch::new()?;
     let pieces = sentences(text);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -145,14 +177,26 @@ pub fn speak(
                     return;
                 }
                 let wav = scratch.path().join(format!("{i}.wav"));
-                let made = synthesize(tts, voice, piece, &wav).map(|_| wav);
+                let made = synthesize_until(tts, voice, piece, &wav, stop).map(|_| wav);
                 let failed = made.is_err();
                 if tx.send(made).is_err() || failed {
                     return; // the player stopped, or there is nothing more to say
                 }
             }
         });
-        for made in rx {
+        // owned here, so returning early closes it and a maker waiting to send gives up
+        let rx = rx;
+        loop {
+            let made = match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(m) => m,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {
+                    continue
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err("Stopped.".to_string())
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             if stop.load(Ordering::SeqCst) {
                 return Err("Stopped.".to_string());
             }
@@ -172,10 +216,17 @@ pub fn speak(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));
             };
+            if stop.load(Ordering::SeqCst) {
+                return Err("Stopped.".to_string()); // Ctrl-C reaches the player too
+            }
             if !played.success() {
                 return Err("Could not play the sound.".to_string());
             }
             let _ = std::fs::remove_file(&wav);
+        }
+        // the maker also ends early when stopped, before anything was said
+        if stop.load(Ordering::SeqCst) {
+            return Err("Stopped.".to_string());
         }
         Ok(())
     })
@@ -184,7 +235,6 @@ pub fn speak(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -332,6 +382,47 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             std::fs::read_to_string(&log).unwrap(),
             "The first sentence is right here.|"
         );
+    }
+
+    #[test]
+    fn stop_while_a_sentence_is_being_made_stops_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let slow = fake(d.path(), "llama-tts", "sleep 30");
+        let player = fake(d.path(), "pw-play", "true");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        let r = speak(
+            &slow,
+            &voice(d.path()),
+            "A long sentence with no end in sight",
+            &player,
+            &stop,
+        );
+        assert_eq!(r, Err("Stopped.".to_string()));
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn stopped_before_anything_was_said_is_not_said() {
+        let d = tempfile::tempdir().unwrap();
+        let player = fake(d.path(), "pw-play", "true");
+        let r = speak(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            "Hello there, how are you today?",
+            &player,
+            &AtomicBool::new(true),
+        );
+        assert_eq!(r, Err("Stopped.".to_string()));
     }
 
     #[test]

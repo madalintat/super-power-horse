@@ -323,6 +323,10 @@ pub(crate) fn quit(app: &AppHandle) {
     if let Some(s) = shared.listening.lock().unwrap().as_ref() {
         s.store(true, Ordering::SeqCst);
     }
+    // anything being said stops too, so no player is left talking after Quit
+    if let Some(s) = shared.speaking.lock().unwrap().as_ref() {
+        s.store(true, Ordering::SeqCst);
+    }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while shared.listening.lock().unwrap().is_some() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(50));

@@ -60,6 +60,11 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
                 [o, file, words @ ..] if o == "-o" => (Some(file.into()), words),
                 words => (None, words),
             };
+            // `--` ends the options: what follows is said, even if it looks like one
+            let words = match words {
+                [dd, rest @ ..] if dd == "--" => rest,
+                w => w,
+            };
             match words.join(" ").trim() {
                 "" => Err("Give the words to say: horse speak Good morning".into()),
                 text => Ok(Cmd::Speak {
@@ -142,6 +147,13 @@ mod tests {
             .unwrap_err()
             .contains("file after -o"));
         assert!(USAGE.contains("speak -o F"));
+        assert_eq!(
+            parse(&args(&["speak", "--", "-o", "is", "a", "flag"])),
+            Ok(Cmd::Speak {
+                text: "-o is a flag".into(),
+                out: None
+            })
+        );
     }
     #[test]
     fn a_typo_is_an_error_that_lists_the_commands() {
