@@ -60,6 +60,9 @@ const MIN_MODEL_BYTES: u64 = 100_000_000;
 pub fn scan(root: &Path) -> Vec<Model> {
     let mut files = Vec::new();
     collect_gguf(root, &mut files);
+    // `<models>/image/` holds the drawing model and its text model: Draw's, not talk models
+    let image = root.join("image");
+    files.retain(|p| !p.starts_with(&image));
 
     let mmprojs: Vec<&PathBuf> = files.iter().filter(|p| is_mmproj(p)).collect();
 
@@ -196,5 +199,19 @@ mod tests {
         assert!(models[0].path.ends_with("-00001-of-00002.gguf"));
         assert_eq!(models[0].size_bytes, 3_400_000_000);
         assert!(models[0].mmproj_path.is_some());
+    }
+
+    #[test]
+    fn the_drawing_models_folder_is_not_talk_models() {
+        let d = tempfile::tempdir().unwrap();
+        let big = |p: &str| {
+            let f = std::fs::File::create(d.path().join(p)).unwrap();
+            f.set_len(100_000_001).unwrap(); // sparse: no real 100 MB written
+        };
+        std::fs::create_dir_all(d.path().join("image")).unwrap();
+        big("image/Qwen3VL-4B-Instruct-Q4_K_M.gguf");
+        big("talk-Q4_K_M.gguf");
+        let ids: Vec<String> = scan(d.path()).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["talk-Q4_K_M"]);
     }
 }

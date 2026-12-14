@@ -67,6 +67,29 @@ pub fn free_port() -> u16 {
         .unwrap_or(0)
 }
 
+/// Starts `cmd` so that it dies with us, even if we are killed without a chance
+/// to clean up. PDEATHSIG follows the thread that spawns it: call this from a
+/// long-lived thread.
+pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<Child> {
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    // "Text file busy": another process forked while the file was still open for
+    // writing (seen when tests write a script and run it at once). It passes.
+    for _ in 0..20 {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
+            r => return r,
+        }
+    }
+    cmd.spawn()
+}
+
 pub struct Engine {
     child: Child,
     pub port: u16,
@@ -91,17 +114,7 @@ impl Engine {
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
-        // The engine dies with us even if we are killed without a chance to clean up.
-        // PDEATHSIG follows the thread that spawns it: start engines from a long-lived thread.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Could not start the engine: {e}"))?;
+        let child = spawn_tied(&mut cmd).map_err(|e| format!("Could not start the engine: {e}"))?;
         Ok(Engine {
             child,
             port,

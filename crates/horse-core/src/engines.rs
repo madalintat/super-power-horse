@@ -8,6 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const LLAMA_BUILD: &str = "b13171";
+/// stable-diffusion.cpp, for Draw. Its Linux builds are Vulkan or CPU (no CUDA).
+pub const SD_BUILD: &str = "master-1243-999f489";
+
+pub fn sd_asset(v: Variant) -> String {
+    let commit = SD_BUILD.rsplit('-').next().unwrap_or_default();
+    match v {
+        Variant::Cpu => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64.zip"),
+        _ => format!("sd-master-{commit}-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
@@ -132,6 +142,32 @@ fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Unpacks a zip into `dest`, keeping each file's run permission; entries
+/// that would land outside `dest` are skipped.
+fn unzip(archive: &Path, dest: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        let Some(rel) = f.enclosed_name() else {
+            continue;
+        };
+        let out = dest.join(rel);
+        if f.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        io::copy(&mut f, &mut std::fs::File::create(&out)?)?;
+        if let Some(mode) = f.unix_mode() {
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o755))?;
+        }
+    }
+    Ok(())
+}
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
@@ -163,37 +199,36 @@ fn download(
     }
 }
 
-/// Path to `llama-server` under `<root>/engines/<build>-<variant>/`, downloading
-/// and verifying the official build first when it is not there yet.
-pub fn ensure_llama_in(
-    m: &Machine,
-    root: &Path,
+/// Path to `bin` in `dir`, downloading the release's `assets` from GitHub,
+/// checking each against its published sha256 and unpacking them first when
+/// it is not there yet. Nothing half-done is left behind.
+fn ensure_release(
+    dir: &Path,
+    repo: &str,
+    tag: &str,
+    assets: &[String],
+    bin: &str,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf, String> {
-    let v = variant_for(m);
-    let dir = root
-        .join("engines")
-        .join(format!("{LLAMA_BUILD}-{}", v.as_str()));
-    if let Some(bin) = find_file(&dir, "llama-server") {
-        return Ok(bin);
+    if let Some(found) = find_file(dir, bin) {
+        return Ok(found);
     }
     let part = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
     let result = (|| {
-        let url =
-            format!("https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{LLAMA_BUILD}");
+        let url = format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
         let release: serde_json::Value = agent()
             .get(&url)
             .call()
             .map_err(|e| format!("Could not reach GitHub for the engine: {e}"))?
             .into_json()
             .map_err(|e| e.to_string())?;
-        let assets = release["assets"].as_array().cloned().unwrap_or_default();
-        let wanted: Vec<(String, String, u64)> = asset_names(LLAMA_BUILD, v)
+        let found = release["assets"].as_array().cloned().unwrap_or_default();
+        let wanted: Vec<(String, String, u64)> = assets
             .iter()
             .map(|name| {
-                let a = assets
+                let a = found
                     .iter()
                     .find(|a| a["name"] == name.as_str())
                     .ok_or(format!(
@@ -215,20 +250,66 @@ pub fn ensure_llama_in(
         let total = wanted.iter().map(|w| w.2).sum();
         let mut done = 0;
         for (i, (url, digest, _)) in wanted.iter().enumerate() {
-            let file = part.join(format!("asset-{i}.tar.gz"));
+            let file = part.join(format!("asset-{i}"));
             download(url, &file, &mut done, total, on_progress)?;
             verify(&file, digest)?;
-            unpack(&file, &part).map_err(|e| format!("Could not unpack the engine: {e}"))?;
+            if url.ends_with(".zip") {
+                unzip(&file, &part)
+            } else {
+                unpack(&file, &part)
+            }
+            .map_err(|e| format!("Could not unpack the engine: {e}"))?;
             let _ = std::fs::remove_file(&file);
         }
-        std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
-        find_file(&dir, "llama-server")
-            .ok_or_else(|| "The engine download has no llama-server in it.".to_string())
+        std::fs::rename(&part, dir).map_err(|e| e.to_string())?;
+        find_file(dir, bin).ok_or_else(|| format!("The engine download has no {bin} in it."))
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&part);
     }
     result
+}
+
+/// `llama-server` under `<root>/engines/<build>-<variant>/`.
+pub fn ensure_llama_in(
+    m: &Machine,
+    root: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf, String> {
+    let v = variant_for(m);
+    let dir = root
+        .join("engines")
+        .join(format!("{LLAMA_BUILD}-{}", v.as_str()));
+    let assets = asset_names(LLAMA_BUILD, v);
+    ensure_release(
+        &dir,
+        "ggml-org/llama.cpp",
+        LLAMA_BUILD,
+        &assets,
+        "llama-server",
+        on_progress,
+    )
+}
+
+/// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
+pub fn ensure_sd(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
+    let asset = sd_asset(variant_for(m));
+    let kind = if asset.ends_with("-vulkan.zip") {
+        "vulkan"
+    } else {
+        "cpu"
+    };
+    let dir = data_root()
+        .join("engines")
+        .join(format!("{SD_BUILD}-{kind}"));
+    ensure_release(
+        &dir,
+        "leejet/stable-diffusion.cpp",
+        SD_BUILD,
+        &[asset],
+        "sd-server",
+        on_progress,
+    )
 }
 
 pub fn ensure_llama(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
@@ -238,6 +319,51 @@ pub fn ensure_llama(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zip_unpacks_runnable_and_never_outside_its_folder() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let zip_path = d.path().join("e.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let exe = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        z.start_file("sd-server", exe).unwrap();
+        z.write_all(b"#!/bin/sh\n").unwrap();
+        z.start_file("lib/libggml.so", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"lib").unwrap();
+        z.start_file("../evil", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"no").unwrap();
+        z.finish().unwrap();
+        let dest = d.path().join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        unzip(&zip_path, &dest).unwrap();
+        let mode = std::fs::metadata(dest.join("sd-server"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
+        assert!(dest.join("lib/libggml.so").exists());
+        assert!(!d.path().join("evil").exists());
+    }
+
+    #[test]
+    fn the_drawing_engine_is_vulkan_on_a_graphics_card_and_cpu_without() {
+        assert_eq!(
+            sd_asset(Variant::Cuda13),
+            "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
+        );
+        assert_eq!(
+            sd_asset(Variant::Vulkan),
+            "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
+        );
+        assert_eq!(
+            sd_asset(Variant::Cpu),
+            "sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip"
+        );
+    }
     use crate::machine::{Card, MachineClass};
 
     fn machine(cards: Vec<Card>, driver: Option<&str>) -> Machine {
