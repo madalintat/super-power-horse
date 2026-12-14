@@ -21,8 +21,17 @@ BarWidget {
   property string horseState: "off"
   property int frame: 0
   readonly property bool working: horseState === "work"
-  readonly property real horseHeight: Math.round((root.bar ? root.bar.barSize : 26) * 0.66)
+  readonly property real horseHeight: Math.round((root.bar && root.bar.barSize ? root.bar.barSize : Style.bar.sizeHorizontal) * 0.66)
   readonly property real scaleBy: horseHeight / 234
+
+  // The outlines are in a 419 x 234 box starting at (17, 25); draw them at bar
+  // size by scaling the numbers themselves, so no item transform is involved.
+  function sized(d) {
+    var i = 0
+    return d.replace(/-?\d+(?:\.\d+)?/g, function(n) {
+      return ((parseFloat(n) - (i++ % 2 ? 25 : 17)) * root.scaleBy).toFixed(2)
+    })
+  }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -64,20 +73,16 @@ BarWidget {
     width: 419 * root.scaleBy
     height: root.horseHeight
     opacity: root.horseState === "off" ? 0.45 : 1
+    clip: true
 
     Shape {
-      width: 419
-      height: 234
+      anchors.fill: parent
       preferredRendererType: Shape.CurveRenderer
-      transform: [
-        Translate { x: -17; y: -25 },
-        Scale { xScale: root.scaleBy; yScale: root.scaleBy }
-      ]
       ShapePath {
         fillColor: root.working ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
         fillRule: ShapePath.WindingFill
         strokeColor: "transparent"
-        PathSvg { path: H.HORSE[root.working ? H.GALLOP[root.frame] : H.STILL] }
+        PathSvg { path: root.sized(H.HORSE[root.working ? H.GALLOP[root.frame] : H.STILL]) }
       }
     }
   }
