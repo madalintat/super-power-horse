@@ -31,6 +31,7 @@ async function open(script) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.addInitScript(s => {
     window.__calls = [];
+    window.__ch = {};
     let n = 0;
     class Channel { constructor() { this.onmessage = () => {}; } }
     window.__TAURI__ = { core: { Channel, invoke: async (cmd, args) => {
@@ -38,9 +39,15 @@ async function open(script) {
       if (cmd === 'status') return s.status[Math.min(n++, s.status.length - 1)];
       if (cmd === 'ask') {
         s.pieces.forEach((p, i) => setTimeout(() => args.on.onmessage(p), 60 * (i + 1)));
-        return null;
+        return s.model ?? 'minicpm5-15b-a2.5b';
       }
-      return null;
+      if (args && args.on) window.__ch[cmd] = args.on;
+      // replies are plain data (they cross into the page as JSON):
+      // { error } throws, and `plan` is looked up by repo
+      let r = (s.replies || {})[cmd];
+      if (cmd === 'plan' && r) r = r[args.repo];
+      if (r && r.error) throw r.error;
+      return r ?? null;
     } } };
   }, script);
   await page.goto(url);
@@ -204,4 +211,125 @@ test('markdown in an answer is formatted, and stays text', async () => {
   assert.equal(await a.locator('img, b').count(), 0);
   assert.ok(!(await a.innerText()).includes('**'));
   await page.screenshot({ path: `${SHOTS}/dropdown-markdown.png` });
+});
+
+const GB = 2 ** 30;
+const SHELF = {
+  models: [
+    { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, roles: ['talk'], state: { kind: 'Loaded' }, vision: false, context: 16384 },
+    { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, roles: ['see', 'talk-careful'], state: { kind: 'Unloaded' }, vision: true, context: 16384 },
+    { id: 'lfm3-1.7b', size: 1.2 * GB, roles: ['quick'], state: { kind: 'Unloaded' }, vision: false, context: 32768 },
+  ],
+  search: [
+    { repo: 'ggml-org/gemma-4-E2B-it-GGUF', downloads: 900, vision: true },
+    { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', downloads: 800, vision: true },
+  ],
+  plan: {
+    'ggml-org/Qwen4-35B-A3B-GGUF': { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', quant: 'Q4_K_M', files: [], size: 31.2 * GB, fit: 'TooBig' },
+    'ggml-org/gemma-4-E2B-it-GGUF': { repo: 'ggml-org/gemma-4-E2B-it-GGUF', quant: 'Q4_0', files: [], size: 3.2 * GB, fit: 'Slower' },
+  },
+};
+
+async function openShelf(extra = {}) {
+  const page = await open({ ...READY, replies: { ...SHELF, ...extra } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.waitForSelector('.card[data-view="models"] .row');
+  return page;
+}
+const row = (page, id) => page.locator(`.row[data-id="${id}"]`);
+
+test('the models view lists every model, what it is for, and what is on the card', async () => {
+  const page = await openShelf();
+  assert.equal(await page.locator('.row').count(), 3);
+  const talk = row(page, 'minicpm5-15b-a2.5b');
+  assert.equal(await talk.locator('.name').innerText(), 'minicpm5-15b-a2.5b');
+  assert.equal(await talk.locator('.role').allInnerTexts().then(t => t.join(',')), 'Ask');
+  assert.equal(await talk.locator('.live').innerText(), 'On the card');
+  assert.match(await talk.locator('.meta').innerText(), /9\.1 GB/);
+  const careful = row(page, 'qwen3.6-35b-a3b-fast');
+  assert.equal(await careful.locator('.role').allInnerTexts().then(t => t.join(',')), 'Careful,Pictures');
+  assert.match(await careful.locator('.meta').innerText(), /reads pictures/);
+  assert.equal(await careful.locator('.live').innerText(), '');
+  await page.screenshot({ path: `${SHOTS}/dropdown-models.png` });
+});
+
+test('loading shows live progress, then on the card', async () => {
+  const page = await openShelf();
+  await page.waitForFunction(() => window.__ch.watch_models);
+  await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loading', progress: 0.4 } }));
+  const r = row(page, 'lfm3-1.7b');
+  assert.equal(await r.locator('.live').innerText(), 'Loading 40%');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Loading');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'lfm3-1.7b, 40%');
+  assert.equal(await r.getAttribute('data-state'), 'Loading');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  await page.screenshot({ path: `${SHOTS}/dropdown-models-loading.png` });
+  await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loaded' } }));
+  assert.equal(await r.locator('.live').innerText(), 'On the card');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+});
+
+test('a row opens its actions: use for Ask, load and unload', async () => {
+  const page = await openShelf();
+  await row(page, 'lfm3-1.7b').locator('.top').click();
+  await row(page, 'lfm3-1.7b').locator('button:text("Use for Ask")').click();
+  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk', id: 'lfm3-1.7b' });
+  await page.waitForFunction(() => document.querySelector('.row[data-id="lfm3-1.7b"] .role')?.textContent.includes('Ask'));
+  assert.equal(await row(page, 'minicpm5-15b-a2.5b').locator('.role').count(), 0);
+  await row(page, 'lfm3-1.7b').locator('button:text("Load")').click();
+  assert.deepEqual((await calls(page, 'load'))[0][1], { id: 'lfm3-1.7b' });
+  await row(page, 'minicpm5-15b-a2.5b').locator('.top').click();
+  await row(page, 'minicpm5-15b-a2.5b').locator('button:text("Unload")').click();
+  assert.deepEqual((await calls(page, 'unload'))[0][1], { id: 'minicpm5-15b-a2.5b' });
+});
+
+test('a refused action says why', async () => {
+  const page = await openShelf({ load: { error: 'The engine said no.' } });
+  await row(page, 'lfm3-1.7b').locator('.top').click();
+  await row(page, 'lfm3-1.7b').locator('button:text("Load")').click();
+  await page.waitForSelector('.foot .detail:text("The engine said no.")');
+});
+
+test('get more finds models, says how each fits, and downloads with progress', async () => {
+  const page = await openShelf();
+  await page.click('button#more');
+  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
+  const big = page.locator('.row[data-repo="ggml-org/Qwen4-35B-A3B-GGUF"]');
+  assert.equal(await small.locator('.name').innerText(), 'gemma-4-E2B-it');
+  assert.match(await small.locator('.meta').innerText(), /Slower, from memory/);
+  assert.match(await big.locator('.meta').innerText(), /Too big for this computer/);
+  assert.ok(await big.locator('button:text("Download")').isDisabled());
+  await page.screenshot({ path: `${SHOTS}/dropdown-get-more.png` });
+  await small.locator('button:text("Download")').click();
+  assert.deepEqual((await calls(page, 'download'))[0][1].repo, 'ggml-org/gemma-4-E2B-it-GGUF');
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Progress', done: 1.2 * 2 ** 30, total: 3.2 * 2 ** 30 }));
+  assert.equal(await small.locator('.live').innerText(), '1.2 of 3.2 GB');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'gemma-4-E2B-it-GGUF, 1.2 of 3.2 GB');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  await page.screenshot({ path: `${SHOTS}/dropdown-downloading.png` });
+  await small.locator('button:text("Stop")').click();
+  assert.equal((await calls(page, 'stop_download')).length, 1);
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  assert.equal(await small.locator('.live').innerText(), 'Stopped.');
+  await small.locator('button:text("Download")').click();
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Done' }));
+  assert.equal(await small.locator('.live').innerText(), 'Downloaded. Adding it…');
+});
+
+test('typing in get more searches', async () => {
+  const page = await openShelf();
+  await page.click('button#more');
+  await page.fill('#find', 'coder');
+  await page.press('#find', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'search' && c[1].query === 'coder'));
+});
+
+test('under the answer: which model wrote it', async () => {
+  const page = await open({ ...READY, model: 'lfm3-1.7b', pieces: [...words('Hi.'), { kind: 'Done' }] });
+  await page.fill('#q', 'hi');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'lfm3-1.7b');
 });

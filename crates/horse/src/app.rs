@@ -28,12 +28,21 @@ struct Link {
     key: String,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     status: Mutex<Status>,
     link: Mutex<Link>,
     asking: Mutex<Option<Asking>>,
-    busy: AtomicUsize,
-    quit: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    pub(crate) busy: AtomicUsize,
+    /// Tells the engine thread to quit or restart; it answers on `done` when it has quit.
+    pub(crate) engine: Mutex<Option<mpsc::Sender<Msg>>>,
+    done: Mutex<Option<mpsc::Receiver<()>>>,
+    pub(crate) shelf: crate::shelf::Shelf,
+}
+
+pub(crate) enum Msg {
+    Quit,
+    /// Start the engine again with the models now on disk (after a download).
+    Restart,
 }
 
 const STILL: &[u8] = include_bytes!("../../../assets/horse/tray-still.png");
@@ -49,7 +58,7 @@ const GALLOP: [&[u8]; 9] = [
     include_bytes!("../../../assets/horse/tray-11.png"),
 ];
 
-fn set_status(app: &AppHandle, s: Status) {
+pub(crate) fn set_status(app: &AppHandle, s: Status) {
     *app.state::<Shared>().status.lock().unwrap() = s;
 }
 
@@ -64,16 +73,18 @@ fn status(state: State<Shared>) -> Status {
 }
 
 /// Asks the everyday model; the answer comes back piece by piece on `on`.
+/// Returns the id of the model that answers.
 #[tauri::command]
 fn ask(
     messages: Vec<(String, String)>,
     on: Channel<Piece>,
     state: State<Shared>,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if !matches!(*state.status.lock().unwrap(), Status::Ready) {
         return Err("Not ready yet.".into());
     }
+    let model = state.shelf.resolve("talk")?;
     let (port, key) = {
         let l = state.link.lock().unwrap();
         (l.port, l.key.clone())
@@ -90,7 +101,7 @@ fn ask(
         }
     });
     *state.asking.lock().unwrap() = Some(asking);
-    Ok(())
+    Ok(model)
 }
 
 #[tauri::command]
@@ -115,8 +126,8 @@ fn selftest_step(step: String, app: AppHandle) -> Option<String> {
     selftest()
 }
 
-/// Runs the engine for as long as the app runs, and stops it on Quit.
-fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()>) {
+/// Runs the engine for as long as the app runs: restarts it when asked, stops it on Quit.
+fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<()>) {
     std::thread::spawn(move || {
         let cfg = match config::load_or_create() {
             Ok(c) => c,
@@ -147,19 +158,39 @@ fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()
             mut engine,
             gateway,
             server,
+            machine,
+            models,
         } = running;
-        *app.state::<Shared>().link.lock().unwrap() = Link {
+        let shared = app.state::<Shared>();
+        *shared.link.lock().unwrap() = Link {
             port: gateway.port,
             key: gateway.key.clone(),
         };
+        shared
+            .shelf
+            .set(gateway.routes.clone(), &machine, models, &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         set_status(&app, Status::Ready);
         // This thread owns the engine: the engine is told to die with the thread that started it.
         loop {
-            match quit.recv_timeout(Duration::from_secs(1)) {
+            match msgs.recv_timeout(Duration::from_secs(1)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Err(e) = engine.check() {
                         return set_status(&app, Status::Failed(e));
+                    }
+                }
+                Ok(Msg::Restart) => {
+                    set_status(&app, Status::Starting("Adding the new model".into()));
+                    drop(engine);
+                    let cfg = config::load_or_create().unwrap_or(cfg.clone());
+                    let routes = shared.shelf.routes();
+                    match start::bring_up(&cfg, &machine, &routes, &mut |_, _| {}, &mut |_| {}) {
+                        Ok((e, models)) => {
+                            engine = e;
+                            shared.shelf.set(routes.clone(), &machine, models, &cfg);
+                            set_status(&app, Status::Ready);
+                        }
+                        Err(e) => return set_status(&app, Status::Failed(e)),
                     }
                 }
                 _ => {
@@ -172,7 +203,6 @@ fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()
     });
 }
 
-/// Gallops the tray horse while the engine starts or an answer is written.
 fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join(name))
 }
@@ -204,6 +234,7 @@ fn say_state(state: &str) {
     }
 }
 
+/// Gallops the tray horse while the engine starts or an answer is written.
 fn tray_thread(app: AppHandle) {
     std::thread::spawn(move || {
         let (mut frame, mut was_working, mut said) = (0usize, false, None);
@@ -242,9 +273,13 @@ fn tray_thread(app: AppHandle) {
     });
 }
 
-fn quit(app: &AppHandle) {
-    if let Some((tx, rx)) = app.state::<Shared>().quit.lock().unwrap().take() {
-        let _ = tx.send(());
+pub(crate) fn quit(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    if let (Some(tx), Some(rx)) = (
+        shared.engine.lock().unwrap().take(),
+        shared.done.lock().unwrap().take(),
+    ) {
+        let _ = tx.send(Msg::Quit);
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
     say_state("off");
@@ -272,14 +307,25 @@ pub fn run(open: bool) {
             link: Mutex::new(Link::default()),
             asking: Mutex::new(None),
             busy: AtomicUsize::new(0),
-            quit: Mutex::new(Some((quit_tx, done_rx))),
+            engine: Mutex::new(Some(quit_tx)),
+            done: Mutex::new(Some(done_rx)),
+            shelf: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
             status,
             ask,
             stop,
-            selftest_step
+            selftest_step,
+            crate::shelf::models,
+            crate::shelf::watch_models,
+            crate::shelf::load,
+            crate::shelf::unload,
+            crate::shelf::use_for,
+            crate::shelf::search,
+            crate::shelf::plan,
+            crate::shelf::download,
+            crate::shelf::stop_download,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

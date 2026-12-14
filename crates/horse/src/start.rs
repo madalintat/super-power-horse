@@ -11,6 +11,8 @@ pub struct Running {
     pub engine: Engine,
     pub gateway: Gateway,
     pub server: tiny_http::Server,
+    pub machine: machine::Machine,
+    pub models: Vec<models::LocalModel>,
 }
 
 /// Claims the address first (so a second copy fails at once), then gets the
@@ -32,6 +34,25 @@ pub fn start(
             cfg.gateway_port
         )
     })?;
+    let (engine, models) = bring_up(cfg, &m, &gateway.routes, on_progress, on_note)?;
+    Ok(Running {
+        engine,
+        gateway,
+        server,
+        machine: m,
+        models,
+    })
+}
+
+/// Reads the models, starts the engine with them, waits until it answers, and
+/// points the address at it. Used at start and after a model is added.
+pub fn bring_up(
+    cfg: &config::Config,
+    m: &machine::Machine,
+    routes: &std::sync::RwLock<gateway::Routes>,
+    on_progress: &mut dyn FnMut(u64, u64),
+    on_note: &mut dyn FnMut(&str),
+) -> Result<(Engine, Vec<models::LocalModel>), String> {
     let (list, notes) = models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists());
     for n in &notes {
         on_note(&format!("Skipped {n}"));
@@ -42,19 +63,15 @@ pub fn start(
             cfg.models_dir.display()
         ));
     }
-    let bin = engines::ensure_llama(&m, on_progress)?;
+    let bin = engines::ensure_llama(m, on_progress)?;
     on_note("Starting the engine...");
     let mut engine = Engine::start(&bin, &list, &engines::data_root().join("run"))?;
     engine.wait_healthy(Duration::from_secs(60))?;
-    *gateway.routes.write().unwrap() = gateway::Routes {
+    *routes.write().unwrap() = gateway::Routes {
         aliases: config::merged_aliases(cfg, models::default_aliases(m.class, &list)),
         ids: list.iter().map(|m| m.id.clone()).collect(),
         upstream: engine.port,
         upstream_key: engine.key.clone(),
     };
-    Ok(Running {
-        engine,
-        gateway,
-        server,
-    })
+    Ok((engine, list))
 }

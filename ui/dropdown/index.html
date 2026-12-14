@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main class="card" data-state="rest" aria-label="Super Power Horse">
+<main class="card" data-state="rest" data-view="ask" aria-label="Super Power Horse">
   <section class="sheet" aria-live="polite">
     <canvas id="trace" aria-hidden="true"></canvas>
     <p class="asked"></p>
@@ -24,9 +24,21 @@
       <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Speak</button>
     </div>
   </form>
+  <section class="shelf" aria-label="Models">
+    <header class="shelf-head">
+      <h2 class="shelf-title">Models</h2>
+      <button id="more" class="plain" type="button">Get more</button>
+    </header>
+    <form class="find" autocomplete="off">
+      <label class="hidden" for="find">Find a model</label>
+      <input id="find" type="search" placeholder="Find a model" spellcheck="false">
+    </form>
+    <ul class="rows"></ul>
+  </section>
   <footer class="foot">
     <svg class="horse rest" aria-hidden="true"><path/></svg>
     <p class="status"><span class="state">Getting ready</span><span class="detail"></span></p>
+    <button id="models" class="plain" type="button">Models</button>
     <button id="stop" class="stop" type="button">Stop</button>
   </footer>
 </main>

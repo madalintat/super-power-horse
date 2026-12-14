@@ -1,6 +1,7 @@
 // The dropdown: one box; the answer is written onto the sheet while the horse runs.
 import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
 import { render } from './markdown.js';
+import { setupModels } from './models.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -10,6 +11,7 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 let status = { kind: 'Starting', text: '' };
+let lastKind = null;
 let pending = null;          // a question asked before the engine was ready
 let messages = [];           // the conversation, as [role, text]
 let current = null;          // { stopped } for the answer being written
@@ -32,6 +34,13 @@ function setWorking(on) {
 }
 setWorking(false);
 
+/* the horse works while anything is being done: starting, answering, loading, downloading */
+const reasons = new Set();
+function busy(reason, on) {
+  if (on) reasons.add(reason); else reasons.delete(reason);
+  if ((reasons.size > 0) !== working) setWorking(reasons.size > 0);
+}
+
 function foot(state, detail = '') {
   stateEl.textContent = state;
   detailEl.textContent = detail;
@@ -45,16 +54,20 @@ function show(s) {
 async function poll() {
   try { status = await invoke('status'); } catch { status = { kind: 'Failed', text: 'The app is not answering.' }; }
   if (card.dataset.state === 'asking') return setTimeout(poll, 2000);
+  const was = lastKind;
+  lastKind = status.kind;
   if (status.kind === 'Starting') {
-    setWorking(true);
+    busy('start', true);
     foot('Getting ready', pending ? 'Your question goes in as soon as it is' : status.text);
     return setTimeout(poll, 400);
   }
   if (status.kind === 'Failed') {
-    setWorking(false);
+    busy('start', false);
     foot('Could not start', status.text);
     return setTimeout(poll, 2000);
   }
+  busy('start', false);
+  if (was !== 'Ready') shelf.refresh();
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
@@ -63,8 +76,7 @@ async function poll() {
     const q = pending;
     pending = null;
     send(q);
-  } else if (card.dataset.state === 'rest') {
-    setWorking(false);
+  } else if (card.dataset.state === 'rest' && card.dataset.view === 'ask') {
     foot('Ready', 'Ask anything');
   }
   setTimeout(poll, 2000);
@@ -77,17 +89,18 @@ function send(q) {
   asked.textContent = q;
   answer.textContent = '';
   show('asking');
-  setWorking(true);
+  shelf.hide();
+  busy('answer', true);
   foot('Thinking');
   clearTrace();
-  const me = { stopped: false, words: '' };
+  const me = { stopped: false, words: '', model: '' };
   current = me;
   const on = new Channel();
   on.onmessage = piece => {
     if (me !== current || me.stopped) return;
     if (piece.kind === 'Thinking') return foot('Thinking');
     if (piece.kind === 'Words') {
-      foot('Writing');
+      foot('Writing', me.model);
       me.words += piece.text;
       answer.replaceChildren(render(me.words));
       $('.sheet').scrollTop = $('.sheet').scrollHeight;
@@ -95,7 +108,7 @@ function send(q) {
     }
     finish(me, piece.kind === 'Failed' ? piece.text : null);
   };
-  invoke('ask', { messages: messages.slice(), on }).catch(e => finish(me, String(e)));
+  invoke('ask', { messages: messages.slice(), on }).then(m => { me.model = m || ''; }, e => finish(me, String(e)));
 }
 
 function finish(me, error) {
@@ -105,11 +118,11 @@ function finish(me, error) {
   if (me.words) messages.push(['assistant', me.words]);
   else messages.pop();
   show('answered');
-  setWorking(false);
+  busy('answer', false);
   if (error) {
     foot('Stopped', error);
   } else {
-    foot(me.stopped ? 'Stopped' : 'Done', 'Enter asks a follow up');
+    foot(me.stopped ? 'Stopped' : 'Done', me.model || '');
     const seed = (me.words.length * 7919 + Date.now()) % 100000;
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
@@ -134,6 +147,16 @@ $('.ask').addEventListener('submit', e => {
     return;
   }
   send(q);
+});
+
+const shelf = setupModels({ invoke, Channel, busy, foot });
+$('#models').addEventListener('click', () => {
+  if (card.dataset.view === 'models') {
+    shelf.hide();
+    input.focus();
+  } else {
+    shelf.show();
+  }
 });
 
 $('#stop').addEventListener('click', () => {

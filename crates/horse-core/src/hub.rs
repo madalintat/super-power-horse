@@ -226,7 +226,12 @@ pub fn download_from(
     on: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let dir = models_dir.join(base_name(&pick.repo));
+    let name = base_name(&pick.repo);
+    let named = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\']);
+    if !named(name) || !pick.files.iter().all(|f| named(base_name(&f.path))) {
+        return Err(format!("\"{}\" is not a model name.", pick.repo));
+    }
+    let dir = models_dir.join(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let mut done = 0u64;
     for f in &pick.files {
@@ -487,13 +492,50 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_name_cannot_leave_the_models_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for repo in ["u/..", "..", "u/.hidden", "", "u/"] {
+            let p = Pick {
+                repo: repo.into(),
+                quant: "Q4_K_M".into(),
+                files: vec![f("m-Q4_K_M.gguf", 0.0)],
+                size: 0,
+                fit: Fit::Fast,
+            };
+            let err = download_from(
+                "http://127.0.0.1:9",
+                &p,
+                &dir.path().join("models"),
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(err.contains("not a model name"), "{repo}: {err}");
+        }
+        assert!(
+            !dir.path().join("models").exists()
+                || std::fs::read_dir(dir.path().join("models"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+    }
+
+    #[test]
     #[ignore = "talks to huggingface.co"]
     fn the_real_hub() {
         let found = search(None).unwrap();
         assert!(found.len() >= 5, "{found:?}");
         for f in found.iter().take(8) {
             match plan(&f.repo, 4 * GIB, 31 * GIB) {
-                Ok(p) => println!("{:<50} {:<12} {:>5.1} GB {:?} {} files", p.repo, p.quant, p.size as f64 / GIB as f64, p.fit, p.files.len()),
+                Ok(p) => println!(
+                    "{:<50} {:<12} {:>5.1} GB {:?} {} files",
+                    p.repo,
+                    p.quant,
+                    p.size as f64 / GIB as f64,
+                    p.fit,
+                    p.files.len()
+                ),
                 Err(e) => println!("{:<50} {e}", f.repo),
             }
         }

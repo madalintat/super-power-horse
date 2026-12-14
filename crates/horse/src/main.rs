@@ -2,6 +2,7 @@
 mod app;
 mod cmd;
 mod panel;
+mod shelf;
 mod start;
 
 use cmd::Cmd;
@@ -78,6 +79,7 @@ fn serve(cfg: config::Config) -> Result<(), String> {
         mut engine,
         gateway,
         server,
+        ..
     } = start::start(&cfg, &mut progress, &mut note)?;
     let port = gateway.port;
     std::thread::spawn(move || gateway.serve_on(server));
