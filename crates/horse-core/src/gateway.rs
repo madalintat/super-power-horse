@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
@@ -18,6 +18,13 @@ const NO_THINKING: &[&str] = &["quick"];
 pub struct Gateway {
     pub port: u16,
     pub key: String,
+    /// Shared with the app, so a chosen model or a restarted engine counts at once.
+    pub routes: Arc<RwLock<Routes>>,
+}
+
+/// Where requests go: friendly names, model ids, and the engine behind them.
+#[derive(Debug, Clone, Default)]
+pub struct Routes {
     pub aliases: BTreeMap<String, String>,
     pub ids: Vec<String>,
     pub upstream: u16,
@@ -84,7 +91,7 @@ pub fn stream_reply(
     w.flush()
 }
 
-impl Gateway {
+impl Routes {
     /// Which model a request means: nothing means `talk`, an alias means its
     /// model, a model id means itself.
     pub fn resolve(&self, model: Option<&str>) -> Result<String, String> {
@@ -107,6 +114,12 @@ impl Gateway {
             names.join(", ")
         ))
     }
+}
+
+impl Gateway {
+    pub fn resolve(&self, model: Option<&str>) -> Result<String, String> {
+        self.routes.read().unwrap().resolve(model)
+    }
 
     fn authorized(&self, req: &Request) -> bool {
         req.headers().iter().any(|h| {
@@ -119,10 +132,11 @@ impl Gateway {
     }
 
     fn models(&self) -> Value {
-        let data: Vec<Value> = self
+        let r = self.routes.read().unwrap();
+        let data: Vec<Value> = r
             .aliases
             .keys()
-            .chain(self.ids.iter())
+            .chain(r.ids.iter())
             .map(|id| json!({"id": id, "object": "model", "owned_by": "super-power-horse"}))
             .collect();
         json!({"object": "list", "data": data})
@@ -162,13 +176,17 @@ impl Gateway {
                 return;
             }
         }
-        let url = format!("http://127.0.0.1:{}/v1/chat/completions", self.upstream);
+        let (upstream, upstream_key) = {
+            let r = self.routes.read().unwrap();
+            (r.upstream, r.upstream_key.clone())
+        };
+        let url = format!("http://127.0.0.1:{upstream}/v1/chat/completions");
         // No read timeout: a careful model can think for minutes before writing.
         let res = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .build()
             .post(&url)
-            .set("Authorization", &format!("Bearer {}", self.upstream_key))
+            .set("Authorization", &format!("Bearer {upstream_key}"))
             .set("Content-Type", "application/json")
             .send_string(&v.to_string());
         let upstream = match res {
@@ -301,13 +319,15 @@ mod tests {
         let g = Gateway {
             port: crate::router::free_port(),
             key: new_key(),
-            aliases: BTreeMap::from([
-                ("talk".into(), "minicpm5-15b-a2.5b".into()),
-                ("quick".into(), "lfm3-1.7b".into()),
-            ]),
-            ids: vec!["minicpm5-15b-a2.5b".into(), "lfm3-1.7b".into()],
-            upstream,
-            upstream_key: "engine-secret".into(),
+            routes: Arc::new(RwLock::new(Routes {
+                aliases: BTreeMap::from([
+                    ("talk".into(), "minicpm5-15b-a2.5b".into()),
+                    ("quick".into(), "lfm3-1.7b".into()),
+                ]),
+                ids: vec!["minicpm5-15b-a2.5b".into(), "lfm3-1.7b".into()],
+                upstream,
+                upstream_key: "engine-secret".into(),
+            })),
         };
         let run = g.clone();
         std::thread::spawn(move || run.serve());
@@ -368,10 +388,7 @@ mod tests {
         let g = Gateway {
             port,
             key: new_key(),
-            aliases: BTreeMap::new(),
-            ids: vec![],
-            upstream: 1,
-            upstream_key: String::new(),
+            routes: Default::default(),
         };
         assert!(g.listen().is_err());
     }
@@ -384,6 +401,18 @@ mod tests {
             up.last_body()["chat_template_kwargs"]["enable_thinking"],
             false
         );
+    }
+
+    #[test]
+    fn choosing_another_model_works_at_once_on_a_running_gateway() {
+        let (g, up) = start_pair();
+        g.routes
+            .write()
+            .unwrap()
+            .aliases
+            .insert("talk".into(), "lfm3-1.7b".into());
+        post(&g, Some(&g.key), CHAT);
+        assert_eq!(up.last_body()["model"], "lfm3-1.7b");
     }
 
     #[test]

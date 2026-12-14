@@ -1,5 +1,10 @@
 //! Starting the engine and the address, shared by `horse serve` and the app.
-use horse_core::{config, engines, gateway::Gateway, machine, models, router::Engine};
+use horse_core::{
+    config, engines,
+    gateway::{self, Gateway},
+    machine, models,
+    router::Engine,
+};
 use std::time::Duration;
 
 pub struct Running {
@@ -16,13 +21,10 @@ pub fn start(
     on_note: &mut dyn FnMut(&str),
 ) -> Result<Running, String> {
     let m = machine::detect();
-    let mut gateway = Gateway {
+    let gateway = Gateway {
         port: cfg.gateway_port,
         key: cfg.key.clone(),
-        aliases: Default::default(),
-        ids: vec![],
-        upstream: 0,
-        upstream_key: String::new(),
+        routes: Default::default(),
     };
     let server = gateway.listen().map_err(|e| {
         format!(
@@ -44,10 +46,12 @@ pub fn start(
     on_note("Starting the engine...");
     let mut engine = Engine::start(&bin, &list, &engines::data_root().join("run"))?;
     engine.wait_healthy(Duration::from_secs(60))?;
-    gateway.aliases = config::merged_aliases(cfg, models::default_aliases(m.class, &list));
-    gateway.ids = list.iter().map(|m| m.id.clone()).collect();
-    gateway.upstream = engine.port;
-    gateway.upstream_key = engine.key.clone();
+    *gateway.routes.write().unwrap() = gateway::Routes {
+        aliases: config::merged_aliases(cfg, models::default_aliases(m.class, &list)),
+        ids: list.iter().map(|m| m.id.clone()).collect(),
+        upstream: engine.port,
+        upstream_key: engine.key.clone(),
+    };
     Ok(Running {
         engine,
         gateway,

@@ -75,6 +75,32 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
     }
 }
 
+/// Remembers that `role` (talk, quick, see...) means model `id`. Written to a
+/// private temporary file and renamed over the old one, so a crash never
+/// leaves half a settings file (and never loses the key).
+pub fn choose_at(path: &Path, role: &str, id: &str) -> Result<(), String> {
+    let mut c = load_or_create_at(path)?;
+    c.aliases
+        .get_or_insert_with(BTreeMap::new)
+        .insert(role.to_string(), id.to_string());
+    let tmp = path.with_extension("json.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("Could not save settings to {}: {e}", tmp.display()))?;
+    f.write_all(serde_json::to_string_pretty(&c).unwrap().as_bytes())
+        .and_then(|_| f.sync_all())
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("Could not save settings to {}: {e}", path.display()))
+}
+
+pub fn choose(role: &str, id: &str) -> Result<(), String> {
+    choose_at(&config_path(), role, id)
+}
+
 pub fn load_or_create() -> Result<Config, String> {
     load_or_create_at(&config_path())
 }
@@ -131,6 +157,27 @@ mod tests {
         let m = merged_aliases(&c, defaults);
         assert_eq!(m["talk"], "lfm3-1.7b");
         assert_eq!(m["quick"], "lfm3-1.7b");
+    }
+
+    #[test]
+    fn a_chosen_model_is_saved_privately_and_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let c = load_or_create_at(&p).unwrap();
+        choose_at(&p, "talk", "lfm3-1.7b").unwrap();
+        let back = load_or_create_at(&p).unwrap();
+        assert_eq!(back.key, c.key);
+        assert_eq!(back.aliases.unwrap()["talk"], "lfm3-1.7b");
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        choose_at(&p, "quick", "nanbeige-3b").unwrap();
+        let back = load_or_create_at(&p).unwrap().aliases.unwrap();
+        assert_eq!(
+            (back["talk"].as_str(), back["quick"].as_str()),
+            ("lfm3-1.7b", "nanbeige-3b")
+        );
     }
 
     #[test]
