@@ -6,7 +6,7 @@ use horse_core::{config, engines};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
@@ -54,6 +54,8 @@ pub(crate) struct Shared {
     /// The stop flag of the words being said out loud.
     pub(crate) speaking: Mutex<Option<Arc<AtomicBool>>>,
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// The sheet of the conversation going on in the panel.
+    pub(crate) conversation: Mutex<Option<horse_core::sheets::Sheet>>,
 }
 
 pub(crate) enum Msg {
@@ -107,14 +109,27 @@ fn ask(
         (l.port, l.key.clone())
     };
     if let Some(old) = state.asking.lock().unwrap().take() {
-        old.stop();
+        old.stop(); // its answer ends, and is kept, before a new conversation starts
+    }
+    // the page sends one question alone only to start a conversation (New, or the first)
+    if messages.len() == 1 {
+        *state.conversation.lock().unwrap() = None;
     }
     state.busy.fetch_add(1, Ordering::SeqCst);
+    let (asked, answered_by, started) = (messages.clone(), model.clone(), Instant::now());
+    let mut words = String::new();
     let asking = ask::ask(port, &key, "talk", messages, move |p| {
+        if let Piece::Words(w) = &p {
+            words.push_str(w);
+        }
         let end = matches!(p, Piece::Done | Piece::Failed(_));
         let _ = on.send(p);
         if end {
-            app.state::<Shared>().busy.fetch_sub(1, Ordering::SeqCst);
+            let s = app.state::<Shared>();
+            s.busy.fetch_sub(1, Ordering::SeqCst);
+            if !words.is_empty() {
+                crate::sheets::keep_answer(&s.conversation, &asked, &words, &answered_by, started);
+            }
         }
     });
     *state.asking.lock().unwrap() = Some(asking);
@@ -128,7 +143,7 @@ fn stop(state: State<Shared>) {
     }
 }
 
-fn selftest() -> Option<String> {
+pub(crate) fn selftest() -> Option<String> {
     std::env::var("HORSE_SELFTEST").ok()
 }
 
@@ -349,16 +364,29 @@ pub(crate) fn quit(app: &AppHandle) {
 }
 
 pub fn run(open: bool) {
+    run_with(open, false)
+}
+
+/// `horse open`: the app with its full window open.
+pub fn open() {
+    run_with(false, true)
+}
+
+fn run_with(open: bool, sheets: bool) {
     let (quit_tx, quit_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A second `horse` or `horse toggle` opens or closes this one's panel.
-            if matches!(
-                crate::cmd::parse(&args),
-                Ok(crate::cmd::Cmd::App | crate::cmd::Cmd::Toggle)
-            ) {
-                let _ = app.run_on_main_thread(panel::toggle);
+            match crate::cmd::parse(&args) {
+                Ok(crate::cmd::Cmd::App | crate::cmd::Cmd::Toggle) => {
+                    let _ = app.run_on_main_thread(panel::toggle);
+                }
+                Ok(crate::cmd::Cmd::Open) => {
+                    let a = app.clone();
+                    let _ = app.run_on_main_thread(move || crate::sheets::show(&a));
+                }
+                _ => {}
             }
         }))
         .manage(Shared {
@@ -374,6 +402,7 @@ pub fn run(open: bool) {
             listening: Mutex::new(None),
             recorder: Mutex::new(None),
             speaking: Mutex::new(None),
+            conversation: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -400,6 +429,11 @@ pub fn run(open: bool) {
             crate::listening::finish_record,
             crate::speaking::say,
             crate::speaking::stop_speaking,
+            crate::sheets::list_sheets,
+            crate::sheets::sheet_file,
+            crate::sheets::delete_sheet,
+            crate::sheets::this_computer,
+            crate::sheets::open_sheets,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -451,10 +485,14 @@ pub fn run(open: bool) {
                     })
                     .build(app)?;
             }
+            let handle2 = handle.clone();
             engine_thread(handle.clone(), quit_rx, done_tx);
             tray_thread(handle);
             if open {
                 panel::set_open(true);
+            }
+            if sheets {
+                crate::sheets::show(&handle2);
             }
             Ok(())
         })

@@ -34,6 +34,7 @@ pub fn say(
     }
     shared.busy.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
+        let started = std::time::Instant::now();
         let said = (|| {
             let cfg = config::load_or_create()?;
             let mut shown = u64::MAX;
@@ -51,6 +52,10 @@ pub fn say(
             let tts = server.with_file_name("llama-tts");
             speak::speak(&tts, &voice, &text, std::path::Path::new("pw-play"), &stop)
         })();
+        if said.is_ok() {
+            let sheet = crate::sheets::finished(horse_core::sheets::Kind::Speak, &text, started);
+            crate::sheets::keep(&sheet, &[]);
+        }
         let s = app.state::<Shared>();
         *s.speaking.lock().unwrap() = None;
         s.busy.fetch_sub(1, Ordering::SeqCst);

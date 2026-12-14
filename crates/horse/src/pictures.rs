@@ -181,7 +181,22 @@ pub fn draw(
     }
     shared.busy.fetch_add(1, Ordering::SeqCst);
     let a2 = app.clone();
+    let (described, started) = (prompt.clone(), std::time::Instant::now());
     let on = Box::new(move |p: Piece| {
+        // the sheet keeps its own copy; the one in Pictures is the user's to move or delete
+        if let Piece::Done { path, .. } = &p {
+            match std::fs::read(path) {
+                Ok(png) => {
+                    let sheet = crate::sheets::finished(
+                        horse_core::sheets::Kind::Draw,
+                        &described,
+                        started,
+                    );
+                    crate::sheets::keep(&sheet, &[("picture.png", &png)]);
+                }
+                Err(e) => eprintln!("Could not keep the sheet: {e}"),
+            }
+        }
         let end = matches!(p, Piece::Done { .. } | Piece::Failed { .. });
         let _ = on.send(p);
         if end {

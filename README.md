@@ -14,7 +14,7 @@ Super Power Horse reads your machine, fetches the right engine for it, finds the
 
 ## What works today
 
-Slices 1 to 4 and 7 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, Listen, Speak, and your models in it.
+Slices 1 to 5 and 7 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, Listen, Speak, your models in it, and the full app with every sheet.
 
 <img src="docs/design/screens/dropdown-card.png" width="344" align="right" alt="The dropdown after a real answer from a local model: the question, the answer, the pen trace, and the horse standing still">
 
@@ -41,6 +41,8 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
+
+**Sheets and the full app.** Every answer, picture, recording's words and words said in the dropdown is kept as a sheet: a folder in `~/.local/share/super-power-horse/sheets` with its words, its picture (a copy; the one in Pictures stays yours) and the seed of its pen trace. A conversation is one sheet until **New**. A recording itself is never kept, only its words. **All sheets** in the dropdown, or `horse open`, opens the full app: the stack of sheets on the left, newest first, the open sheet in the middle, and its facts on the right (when, which model, how long it took). Delete asks once, then removes the folder for good. **This computer** shows the graphics card, memory and processor, and for each model on disk its size and a pen bar of how much of it fits on the card. Sheets never leave the computer.
 
 <br clear="right">
 
@@ -88,6 +90,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 |---|---|
 | `horse` | The horse in your bar, with the dropdown |
 | `horse toggle` | Opens or closes the dropdown (bind it to a key) |
+| `horse open` | Opens the full app: every sheet, and This computer |
 | `horse machine` | What this computer has, in plain words |
 | `horse models` | The models here and the names you can call them by |
 | `horse key` | The key other apps need |

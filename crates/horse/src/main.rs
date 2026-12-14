@@ -4,6 +4,7 @@ mod cmd;
 mod listening;
 mod panel;
 mod pictures;
+mod sheets;
 mod shelf;
 mod speaking;
 mod start;
@@ -195,6 +196,7 @@ fn main() -> ExitCode {
         match c {
             Cmd::App => app::run(false),
             Cmd::Toggle => app::run(true),
+            Cmd::Open => app::open(),
             Cmd::Quit => app::quit_running(),
             Cmd::Help => println!("{}", cmd::USAGE),
             Cmd::Machine => show_machine(),

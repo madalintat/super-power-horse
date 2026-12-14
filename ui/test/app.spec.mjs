@@ -1,0 +1,173 @@
+// The full app's page, driven in a real browser with the app's commands stubbed.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+
+// served the way the app serves it: the dropdown's folder, with the full app at app/
+const ROOT = path.resolve(import.meta.dirname, '../dropdown');
+const SHOTS = path.resolve(import.meta.dirname, '../../docs/design/screens');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+let server, browser, url;
+
+before(async () => {
+  server = http.createServer((req, res) => {
+    const f = path.join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+    if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' });
+    fs.createReadStream(f).pipe(res);
+  }).listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  url = `http://127.0.0.1:${server.address().port}/app/index.html`;
+  browser = await chromium.launch();
+  fs.mkdirSync(SHOTS, { recursive: true });
+});
+after(async () => { await browser?.close(); server?.close(); });
+
+// a small grey PNG standing in for a picture
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAADAUExURdnc4dfa39bZ3tTX3NLV2tDT2c/S183Q1cvO1MnN0sjL0MbJz8THzcLGy8HEyr/CyL3Bxru/xbq9w7i7wba6wLS4vrO2vLG1u6+zua2xt6yvtqqutKissqaqsaWpr6OnraGlrJ+jqp6iqJygp5qepZido5ebopWZoJOXnpGWnZCUm46SmYyRmIqPlomNlIeLk4WKkYOIj4KGjoCFjH6DinyBiXt/h3l+hXd8hHV6gnR5gHJ3f3B1fW5ze21yemtweDZY1/8AAAAHdElNRQfqDA4WGxz7uEBhAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTEyLTE0VDIyOjI3OjI4KzAwOjAwdmEcRQAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0xMi0xNFQyMjoyNzoyOCswMDowMAc8pPkAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMTItMTRUMjI6Mjc6MjgrMDA6MDBQKYUmAAAAkklEQVRYw6XBgwEDAADAsM62bdve/v9qRzQBKyARlAhJhCUiElGJmERcIiGRlEhJpCUyElmJnEReoiBRlChJlCUqElWJmkRdoiHRlGhJtCU6El2JnkRfYiAxlBhJjCUmElOJmcRcYiGxlFhJrCU2EluJncRe4iBxlDhJnCUuEleJm8Rd4iHxlHhJvCU+El+Jn/QHWvv4EDQtrq4AAAAASUVORK5CYII=';
+const now = Math.floor(Date.now() / 1000);
+const SHEETS = [
+  { id: 'a', kind: 'ask', title: 'Why is the sky orange at sunset?', created: now - 60, prompt: 'Why is the sky orange at sunset?', seed: 3, model: 'MiniCPM5-15B-A2.5B-Q4_K_M', took_ms: 4200,
+    turns: [['user', 'Why is the sky orange at sunset?'], ['assistant', 'At sunset the light crosses **far more air**.\n\n- blue is spent\n- orange arrives'], ['user', 'And at noon?'], ['assistant', 'Less air, so it stays blue.']], text: '', files: [] },
+  { id: 'b', kind: 'draw', title: 'A lighthouse on a cliff at dusk', created: now - 3600, prompt: 'A lighthouse on a cliff at dusk', seed: 7, took_ms: 41000, turns: [], text: '', files: ['picture.png'] },
+  { id: 'c', kind: 'listen', title: 'monday-call.mp3', created: now - 86400 * 2, prompt: 'monday-call.mp3', seed: 11, took_ms: 3800, model: 'cohere-transcribe', turns: [], text: 'We agreed to ship on Friday.\nAnna takes the notes.', files: [] },
+  { id: 'd', kind: 'speak', title: 'Good morning, the kettle is on.', created: now - 86400 * 9, prompt: 'Good morning, the kettle is on.', seed: 19, took_ms: 2900, turns: [], text: '', files: [] },
+];
+const COMPUTER = { cards: [{ name: 'NVIDIA RTX A1000 Laptop GPU', vram: 4 * 2 ** 30 }], ram: 31 * 2 ** 30, cpu: '12th Gen Intel(R) Core(TM) i7-12700H', threads: 20 };
+const MODELS = [
+  { id: 'LFM3-1.7B-Q8_0', size: 1.8 * 2 ** 30, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768 },
+  { id: 'MiniCPM5-15B-A2.5B-Q4_K_M', size: 9.1 * 2 ** 30, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 32768 },
+  { id: 'Huge-400B', size: 200 * 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0 },
+];
+
+async function open(over = {}) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 760 } });
+  page.on('dialog', d => { page.__dialog = true; d.dismiss(); });
+  await page.addInitScript(s => {
+    window.__calls = [];
+    let sheets = s.sheets;
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+      window.__calls.push([cmd, args]);
+      if (cmd === 'list_sheets') return sheets;
+      if (cmd === 'sheet_file') return s.png;
+      if (cmd === 'delete_sheet') { sheets = sheets.filter(x => x.id !== args.id); return null; }
+      if (cmd === 'this_computer') return s.computer;
+      if (cmd === 'models') return s.models;
+      return null;
+    } } };
+  }, { sheets: SHEETS, computer: COMPUTER, models: MODELS, png: PNG, ...over });
+  await page.goto(url);
+  await page.waitForSelector('.stack [role="option"], .empty:not([hidden])');
+  return page;
+}
+const calls = (page, cmd) => page.evaluate(c => window.__calls.filter(x => x[0] === c), cmd);
+
+test('the stack lists every sheet newest first and opens the newest', async () => {
+  const page = await open();
+  const titles = await page.locator('.stack [role="option"] b').allInnerTexts();
+  assert.deepEqual(titles, SHEETS.map(s => s.title));
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS[0].title);
+  assert.equal(await page.locator('.stack [role="option"]').nth(1).locator('img').getAttribute('src'), `data:image/png;base64,${PNG}`);
+  assert.equal(await page.locator('.sheet .q').first().innerText(), 'Why is the sky orange at sunset?');
+  assert.equal(await page.locator('.sheet .a strong').innerText(), 'far more air');
+  assert.equal(await page.locator('.sheet .a li').count(), 2);
+  assert.equal(await page.locator('.sheet .q').count(), 2, 'the whole conversation');
+  const facts = await page.locator('.facts').innerText();
+  assert.match(facts, /MiniCPM5-15B-A2.5B-Q4_K_M/);
+  assert.match(facts, /4 seconds/);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${SHOTS}/app-ask.png` });
+});
+
+test('a picture, a recording and spoken words open as what they are', async () => {
+  const page = await open();
+  await page.locator('.stack [role="option"]').nth(1).click();
+  assert.equal(await page.locator('.sheet img').getAttribute('src'), `data:image/png;base64,${PNG}`);
+  assert.equal(await page.locator('.sheet img').getAttribute('alt'), 'A lighthouse on a cliff at dusk');
+  await page.screenshot({ path: `${SHOTS}/app-draw.png` });
+  await page.locator('.stack [role="option"]').nth(2).click();
+  assert.equal(await page.locator('.sheet .a').innerText(), 'We agreed to ship on Friday.\nAnna takes the notes.');
+  assert.match(await page.locator('.facts').innerText(), /recording/);
+  await page.locator('.stack [role="option"]').nth(3).click();
+  assert.equal(await page.locator('.sheet .a').innerText(), 'Good morning, the kettle is on.');
+});
+
+test('markdown-shaped untrusted text stays text', async () => {
+  const evil = '<img src=x onerror="window.pwned=1"> **<b>bold</b>** `<script>window.pwned=2</script>`';
+  const sheets = [
+    { ...SHEETS[0], title: evil, turns: [['user', evil], ['assistant', evil]] },
+    { ...SHEETS[2], id: 'l', title: evil, text: evil },
+  ];
+  const page = await open({ sheets });
+  assert.equal(await page.locator('.win img[src="x"], .win script, .sheet b').count(), 0);
+  assert.equal(await page.locator('.stack [role="option"] b').first().innerText(), evil);
+  assert.equal(await page.locator('.sheet .q').innerText(), evil);
+  assert.match(await page.locator('.sheet .a').innerText(), /<img src=x onerror="window.pwned=1">/);
+  await page.locator('.stack [role="option"]').nth(1).click();
+  assert.equal(await page.locator('.sheet .a').innerText(), evil);
+  assert.equal(await page.evaluate(() => window.pwned), undefined);
+});
+
+test('the stack has the keys first; arrows move in it, and Tab goes on to This computer, then Delete', async () => {
+  const page = await open();
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-selected')), 'true');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.querySelector('b').textContent), SHEETS[1].title);
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS[1].title);
+  await page.keyboard.press('End');
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS[3].title);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS[2].title);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'computer');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'delete');
+});
+
+test('delete asks first inside the page; Esc keeps the sheet, Delete removes it', async () => {
+  const page = await open();
+  await page.click('#delete');
+  assert.ok(await page.locator('.confirm').isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'keep');
+  await page.screenshot({ path: `${SHOTS}/app-delete.png` });
+  await page.keyboard.press('Escape');
+  assert.ok(!(await page.locator('.confirm').isVisible()));
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'delete');
+  assert.equal((await calls(page, 'delete_sheet')).length, 0);
+  await page.click('#delete');
+  await page.click('#yes');
+  await page.waitForFunction(() => document.querySelectorAll('.stack [role="option"]').length === 3);
+  assert.deepEqual((await calls(page, 'delete_sheet')).map(c => c[1].id), ['a']);
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS[1].title);
+  assert.equal(page.__dialog, undefined, 'no browser dialog');
+});
+
+test('with no sheets it says where they come from', async () => {
+  const page = await open({ sheets: [] });
+  assert.match(await page.locator('.empty').innerText(), /dropdown/);
+  assert.ok(!(await page.locator('#delete').isVisible()));
+});
+
+test('This computer: the card, memory, processor and how each model fits', async () => {
+  const page = await open();
+  await page.click('#computer');
+  await page.waitForSelector('.models tbody tr');
+  const hw = await page.locator('.hw').innerText();
+  assert.match(hw, /4\s*GB\s+NVIDIA RTX A1000 Laptop GPU/);
+  assert.match(hw, /31\s*GB/);
+  assert.match(hw, /i7-12700H/);
+  assert.doesNotMatch(hw, /\(R\)|\(TM\)/);
+  const rows = await page.locator('.models tbody tr').allInnerTexts();
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /LFM3-1.7B-Q8_0[\s\S]*1.8 GB[\s\S]*Fits on the graphics card/);
+  assert.match(rows[1], /Part on the graphics card/);
+  assert.match(rows[2], /Too big for this computer/);
+  assert.equal(await page.locator('.models canvas').count(), 3);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: `${SHOTS}/app-computer.png` });
+  await page.locator('.stack [role="option"]').first().click();
+  assert.ok(await page.locator('.sheet').isVisible());
+});

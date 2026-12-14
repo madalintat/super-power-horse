@@ -2,6 +2,6 @@
   "name": "horse-ui-tests",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test --test-concurrency=1 dropdown.spec.mjs" },
+  "scripts": { "test": "node --test --test-concurrency=1 dropdown.spec.mjs app.spec.mjs" },
   "devDependencies": { "playwright-core": "1.66.0" }
 }

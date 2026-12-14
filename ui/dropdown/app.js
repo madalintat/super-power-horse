@@ -4,13 +4,13 @@ import { render } from './markdown.js';
 import { setupModels } from './models.js';
 import { setupDrawing } from './drawing.js';
 import { placeCard } from './place.js';
+import { trace, clear } from './trace.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
 const card = $('.card'), input = $('#q'), asked = $('.asked'), answer = $('.answer');
 const horse = $('svg.horse'), stateEl = $('.state'), detailEl = $('.detail');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 let status = { kind: 'Starting', text: '' };
 let lastKind = null;
@@ -113,6 +113,13 @@ async function poll() {
     selftest = `loading:${id}`;
     shelf.show();
     setTimeout(() => invoke('load', { id }), 1500);
+  }
+  // HORSE_SELFTEST=speak:<words>: say them, report, quit
+  if (selftest?.startsWith('speak:')) {
+    const words = selftest.slice(6);
+    selftest = 'speaking';
+    pickMode('speak');
+    say(words);
   }
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
@@ -358,6 +365,10 @@ function say(text) {
     else if (error) foot('Not said', error);
     else foot('Said');
     input.focus();
+    if (selftest === 'speaking') {
+      invoke('selftest_step', { step: error ? `Failed ${error}` : 'Done' });
+      setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
+    }
   };
   const on = new Channel();
   on.onmessage = p => {
@@ -409,6 +420,7 @@ const shelf = setupModels({
   },
 });
 $('#models').addEventListener('click', () => shelf.show());
+$('#sheets').addEventListener('click', () => invoke('open_sheets'));
 shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
@@ -431,38 +443,8 @@ addEventListener('focus', () => input.focus());
 
 /* the trace: each answer leaves its own pen drawing on the sheet */
 const canvas = $('#trace');
-function ctx() {
-  const r = canvas.getBoundingClientRect(), d = devicePixelRatio || 1;
-  canvas.width = r.width * d; canvas.height = r.height * d;
-  const x = canvas.getContext('2d'); x.scale(d, d);
-  return { x, w: r.width, h: r.height };
-}
-function clearTrace() { const { x, w, h } = ctx(); x.clearRect(0, 0, w, h); }
-function rng(seed) { let s = seed * 9301 + 49297; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
-function drawTrace(seed, animate) {
-  const { x, w, h } = ctx();
-  const R = rng(seed), lines = [];
-  for (let i = 0; i < 90; i++) {
-    let px = w * 0.1 + R() * w * 0.8, py = h * 0.1 + R() * h * 0.8;
-    const pts = [[px, py]];
-    for (let k = 0; k < 55; k++) {
-      const a = (Math.sin(px * 0.011 + seed) * Math.cos(py * 0.013 - seed * 0.7) + Math.sin((px + py) * 0.006 + seed * 1.3) * 0.6) * Math.PI;
-      px += Math.cos(a) * 2.2; py += Math.sin(a) * 2.2;
-      if (px < w * 0.06 || px > w * 0.94 || py < h * 0.06 || py > h * 0.94) break;
-      pts.push([px, py]);
-    }
-    lines.push(pts);
-  }
-  x.strokeStyle = css('--color-pen'); x.lineWidth = 0.7; x.globalAlpha = 0.22;
-  let i = 0;
-  const step = () => {
-    for (const end = Math.min(lines.length, i + (animate && !reduce ? 3 : lines.length)); i < end; i++) {
-      x.beginPath(); lines[i].forEach(([a, b], k) => (k ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke();
-    }
-    if (i < lines.length) requestAnimationFrame(step);
-  };
-  step();
-}
+const clearTrace = () => clear(canvas);
+const drawTrace = (seed, animate) => trace(canvas, seed, animate && !reduce);
 const saved = Number(localStorage.getItem('horse.trace'));
 drawTrace(saved || 1878, false);
 

@@ -1,0 +1,204 @@
+// The full app: the stack of sheets, the open sheet, its facts, and This computer.
+// Everything a sheet holds is shown as text or a picture, never parsed as HTML.
+import { HORSE, HORSE_VIEWBOX, STILL } from '../horse.js';
+import { render } from '../markdown.js';
+import { trace } from '../trace.js';
+
+const { invoke } = window.__TAURI__.core;
+const $ = s => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const stack = $('.stack'), body = $('.sheet .body'), facts = $('.facts');
+const confirmBox = $('.confirm');
+
+const horse = $('svg.horse');
+horse.setAttribute('viewBox', HORSE_VIEWBOX);
+horse.querySelector('path').setAttribute('d', HORSE[STILL]);
+
+let sheets = [], openId = null;
+const pictures = new Map();  // sheet id -> data URL of its picture
+
+const DID = { ask: 'Asked', draw: 'Drawn', listen: 'Heard', speak: 'Said' };
+const GB = 2 ** 30;
+const gb = b => { const g = b / GB; return g >= 10 || g % 1 < 0.05 ? g.toFixed(0) : g.toFixed(1); };
+
+function when(secs) {
+  const d = new Date(secs * 1000), now = new Date();
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 864e5);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (days === 0) return `Today, ${time}`;
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return d.toLocaleDateString([], { weekday: 'long' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: days > 300 ? 'numeric' : undefined });
+}
+
+function seconds(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 90) return `${s} second${s === 1 ? '' : 's'}`;
+  return `${Math.round(s / 60)} minutes`;
+}
+
+async function picture(s) {
+  if (!s.files?.length) return null;
+  if (!pictures.has(s.id)) {
+    const b64 = await invoke('sheet_file', { id: s.id, name: s.files[0] }).catch(() => null);
+    pictures.set(s.id, b64 ? `data:image/png;base64,${b64}` : null);
+  }
+  return pictures.get(s.id);
+}
+
+/* the stack */
+async function load(want, focus = false) {
+  sheets = await invoke('list_sheets').catch(() => []);
+  document.body.dataset.sheets = sheets.length ? 'yes' : 'no';
+  $('.empty').hidden = sheets.length > 0;
+  stack.hidden = !sheets.length;
+  // shortcut: every picture is read for its thumbnail; fine for hundreds, page the stack past that
+  stack.replaceChildren(...sheets.map(s => {
+    const thumb = s.kind === 'draw' ? el('img', { alt: '' }) : el('canvas', { ariaHidden: 'true' });
+    const li = el('li', { role: 'option', tabIndex: -1 }, thumb, el('div', {}, el('b', { textContent: s.title || DID[s.kind] }), el('span', { textContent: `${DID[s.kind]}, ${when(s.created)}` })));
+    li.dataset.id = s.id;
+    li.addEventListener('click', () => show(s.id, true));
+    if (s.kind === 'draw') picture(s).then(src => { if (src) thumb.src = src; });
+    return li;
+  }));
+  stack.querySelectorAll('canvas').forEach((c, i) => trace(c, sheets.filter(s => s.kind !== 'draw')[i].seed, false, { count: 22, alpha: 0.9 }));
+  const next = sheets.find(s => s.id === want) ?? sheets[0];
+  if (next) await show(next.id, focus);
+  else { body.replaceChildren(); facts.replaceChildren(); openId = null; }
+}
+
+stack.addEventListener('keydown', e => {
+  const items = [...stack.children], i = items.findIndex(li => li.dataset.id === openId);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
+  if (to === undefined || !items[to]) return;
+  e.preventDefault();
+  show(items[to].dataset.id, true);
+});
+
+/* the open sheet */
+async function show(id, focus) {
+  const s = sheets.find(x => x.id === id);
+  if (!s) return;
+  openId = id;
+  document.body.dataset.view = 'sheet';
+  closeConfirm(false);
+  for (const li of stack.children) {
+    const on = li.dataset.id === id;
+    li.setAttribute('aria-selected', String(on));
+    li.tabIndex = on ? 0 : -1;
+    if (on && focus) li.focus();
+  }
+  const q = t => el('p', { className: 'q', textContent: t });
+  const kids = [];
+  if (s.kind === 'ask') {
+    for (const [role, text] of s.turns) kids.push(role === 'user' ? q(text) : el('div', { className: 'a' }, render(text)));
+  } else if (s.kind === 'draw') {
+    kids.push(q(s.prompt));
+    const img = el('img', { alt: s.prompt });
+    kids.push(el('figure', { className: 'picture' }, img));
+    picture(s).then(src => { if (src && openId === id) img.src = src; });
+  } else if (s.kind === 'listen') {
+    kids.push(q(s.title), el('p', { className: 'a', textContent: s.text }));
+  } else {
+    kids.push(q('Said out loud'), el('p', { className: 'a', textContent: s.prompt }));
+  }
+  body.replaceChildren(...kids);
+  const tr = $('.sheet .tr');
+  tr.hidden = s.kind === 'draw';
+  if (!tr.hidden) trace(tr, s.seed, false, { count: 110, alpha: 0.5 });
+  $('.sheet').scrollTop = 0;
+
+  const answers = s.turns.filter(t => t[0] === 'assistant').length;
+  const what = {
+    ask: answers === 1 ? 'A question and its answer' : `A conversation, ${answers} answers`,
+    draw: 'A picture, also saved in Pictures',
+    listen: 'The words of a recording; the recording itself is not kept',
+    speak: 'Words said out loud',
+  }[s.kind];
+  const by = { ask: 'Answered by', listen: 'Written down by', draw: 'Drawn by', speak: 'Said by' }[s.kind];
+  const rows = [['What', what], ['When', new Date(s.created * 1000).toLocaleString([], { dateStyle: 'long', timeStyle: 'short' })]];
+  if (s.model) rows.push([by, s.model]);
+  if (s.took_ms) rows.push([s.kind === 'ask' ? 'The last answer took' : 'It took', seconds(s.took_ms)]);
+  facts.replaceChildren(...rows.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
+}
+
+/* deleting: asked first, inside the page */
+const del = $('#delete');
+function closeConfirm(refocus) {
+  confirmBox.hidden = true;
+  del.hidden = false;
+  if (refocus) del.focus();
+}
+del.addEventListener('click', () => {
+  del.hidden = true;
+  $('#confirm-q').textContent = 'Delete this sheet? It is gone for good.';
+  confirmBox.hidden = false;
+  $('#keep').focus();
+});
+$('#keep').addEventListener('click', () => closeConfirm(true));
+confirmBox.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); closeConfirm(true); } });
+$('#yes').addEventListener('click', async () => {
+  const i = sheets.findIndex(s => s.id === openId);
+  try {
+    await invoke('delete_sheet', { id: openId });
+  } catch (e) {
+    $('#confirm-q').textContent = `It could not be deleted: ${e}`;
+    return;
+  }
+  pictures.delete(openId);
+  const after = sheets[i + 1] ?? sheets[i - 1];
+  await load(after?.id);
+  (stack.querySelector('[aria-selected="true"]') ?? $('#computer')).focus();
+});
+
+/* This computer */
+const short = name => name.replace(/\((R|TM)\)/g, '').replace(/\s+/g, ' ').trim();
+function fitBar(canvas, part) {
+  const r = canvas.getBoundingClientRect(), d = devicePixelRatio || 1;
+  canvas.width = r.width * d; canvas.height = r.height * d;
+  const x = canvas.getContext('2d'); x.scale(d, d);
+  const w = r.width, h = r.height, ink = getComputedStyle(document.documentElement).getPropertyValue('--color-pen').trim();
+  x.fillStyle = ink; x.fillRect(0, 4, w * part, h - 8);
+  x.strokeStyle = ink; x.lineWidth = 0.8;
+  x.save(); x.beginPath(); x.rect(w * part, 4, w - w * part, h - 8); x.clip();
+  for (let i = w * part - 6; i < w; i += 4) { x.beginPath(); x.moveTo(i, h - 4); x.lineTo(i + 6, 4); x.stroke(); }
+  x.restore();
+  x.strokeRect(0.5, 4.5, w - 1, h - 9);
+}
+const ROLE = { talk: 'Ask', quick: 'Quick', 'talk-careful': 'Careful', see: 'Pictures' };
+async function computer() {
+  document.body.dataset.view = 'computer';
+  const [m, models] = await Promise.all([invoke('this_computer'), invoke('models').catch(() => [])]);
+  const vram = Math.max(0, ...m.cards.map(c => c.vram));
+  const big = (label, n, unit, detail = '') => el('div', {}, el('small', { textContent: label }), el('b', {}, n, el('span', { textContent: unit })), el('p', { textContent: detail }));
+  const card = m.cards.find(c => c.vram === vram) ?? m.cards[0];
+  const total = models.reduce((a, x) => a + x.size, 0);
+  $('.hw').replaceChildren(
+    vram ? big('Graphics card', gb(vram), 'GB', card.name) : big('Graphics card', 'None', '', card ? `${card.name}, shares memory` : 'Models run on the processor'),
+    big('Memory', gb(m.ram), 'GB'),
+    big('Processor', String(m.threads), 'threads', short(m.cpu)),
+    big('Models here', String(models.length), '', `using ${gb(total)} GB`),
+  );
+  // shortcut: fit counts the model's files only, not its context memory
+  const rows = models.map(x => {
+    const part = vram ? Math.min(1, vram / x.size) : 0;
+    const note = !vram ? 'Runs on the processor'
+      : part >= 1 ? 'Fits on the graphics card, fast'
+      : x.size <= vram + m.ram ? 'Part on the graphics card, the rest in memory, slower'
+      : 'Too big for this computer';
+    const roles = x.roles.map(r => ROLE[r]).filter(Boolean);
+    const name = el('td', {}, x.id);
+    if (roles.length) name.append(el('small', { textContent: `Used for ${roles.join(', ')}` }));
+    const bar = el('canvas', { ariaHidden: 'true' });
+    return [el('tr', {}, name, el('td', { className: 'n', textContent: `${gb(x.size)} GB` }), el('td', {}, bar), el('td', { className: 'note', textContent: note })), bar, part];
+  });
+  const tbody = $('.models tbody');
+  tbody.replaceChildren(...rows.map(r => r[0]));
+  if (!rows.length) tbody.append(el('tr', {}, el('td', { colSpan: 4, className: 'note', textContent: 'The models are listed once the engine is ready.' })));
+  rows.forEach(([, bar, part]) => fitBar(bar, part));
+}
+$('#computer').addEventListener('click', computer);
+
+// the keys start in the stack
+load(undefined, true);

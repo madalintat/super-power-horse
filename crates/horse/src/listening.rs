@@ -82,7 +82,11 @@ pub fn listen_file(
     }
     shared.busy.fetch_add(1, Ordering::SeqCst);
     let (port, key) = shared.link();
+    let name = file
+        .file_name()
+        .map_or(path.clone(), |n| n.to_string_lossy().to_string());
     std::thread::spawn(move || {
+        let started = std::time::Instant::now();
         let words = listen::listen(
             &file,
             port,
@@ -93,6 +97,7 @@ pub fn listen_file(
             },
             &stop,
         );
+        keep_words(&app, &name, &words, started);
         let s = app.state::<Shared>();
         *s.listening.lock().unwrap() = None;
         s.busy.fetch_sub(1, Ordering::SeqCst);
@@ -102,6 +107,24 @@ pub fn listen_file(
         });
     });
     Ok(())
+}
+
+/// Words written down become a sheet; the recording itself never does.
+fn keep_words(
+    app: &tauri::AppHandle,
+    title: &str,
+    words: &Result<String, String>,
+    started: std::time::Instant,
+) {
+    use tauri::Manager;
+    let Ok(text) = words else { return };
+    if text.trim().is_empty() {
+        return;
+    }
+    let mut sheet = crate::sheets::finished(horse_core::sheets::Kind::Listen, title, started);
+    sheet.text = text.clone();
+    sheet.model = app.state::<Shared>().shelf.resolve("listen").ok();
+    crate::sheets::keep(&sheet, &[]);
 }
 
 /// Longest a recording runs before it is ended by itself.
@@ -126,6 +149,7 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
     let (port, key) = shared.link();
     // its own thread for the whole recording: the recorder is tied to the thread that starts it
     std::thread::spawn(move || {
+        let started = std::time::Instant::now();
         let target = std::env::var("HORSE_MIC").ok();
         let words = listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref())
             .and_then(|mic| {
@@ -151,6 +175,7 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
                     &stop,
                 )
             });
+        keep_words(&app, "From the microphone", &words, started);
         let s = app.state::<Shared>();
         *s.recorder.lock().unwrap() = None;
         *s.listening.lock().unwrap() = None;

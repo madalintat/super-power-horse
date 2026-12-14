@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Super Power Horse</title>
+<meta name="description" content="Every answer, picture and recording made on this computer, kept as a stack of sheets, and what this computer has.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="sheet">
+<div class="win">
+  <nav class="left" aria-label="Sheets">
+    <h1 class="mark"><svg class="horse rest" aria-hidden="true"><path/></svg>Super Power Horse</h1>
+    <ul class="stack" role="listbox" aria-label="Sheets, newest first"></ul>
+    <p class="empty" hidden>Nothing here yet. What you ask, draw, hear and say in the dropdown is kept here as a sheet.</p>
+    <p class="foot">Everything stays on this computer. <button id="computer" class="link" type="button">This computer</button></p>
+  </nav>
+  <main class="mid">
+    <article class="sheet" aria-live="polite">
+      <canvas class="tr" aria-hidden="true"></canvas>
+      <div class="body"></div>
+    </article>
+  </main>
+  <aside class="right" aria-label="Facts of this sheet">
+    <dl class="facts"></dl>
+    <div class="acts">
+      <button id="delete" class="act" type="button">Delete</button>
+      <div class="confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
+        <p id="confirm-q">Delete this sheet? It is gone for good.</p>
+        <button id="yes" class="act" type="button">Delete</button>
+        <button id="keep" class="act" type="button">Keep it</button>
+      </div>
+    </div>
+  </aside>
+  <section class="machine" aria-labelledby="machine-h">
+    <h2 id="machine-h">This computer</h2>
+    <div class="hw"></div>
+    <table class="models">
+      <thead><tr><th>Model</th><th>Size</th><th>How it fits</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="legend"><span>Solid: on the graphics card, fast</span><span>Hatched: spills into memory, slower</span></p>
+  </section>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

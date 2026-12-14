@@ -805,3 +805,17 @@ test('a voice that cannot be made says why', async () => {
   await p.waitForSelector('.foot .state:text("Not said")');
   assert.equal(await p.locator('.foot .detail').innerText(), 'Could not play the sound.');
 });
+
+test('All sheets opens the full app, quietly, when nothing is being made', async () => {
+  const many = words(...Array.from({ length: 30 }, (_, i) => `w${i} `));
+  const page = await open({ ...READY, pieces: [...many, { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  assert.ok(await page.locator('button#sheets').isVisible());
+  await page.fill('#q', 'Long one');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="asking"]');
+  assert.ok(!(await page.locator('button#sheets').isVisible()), 'not while the answer is written');
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.click('button#sheets');
+  assert.equal((await calls(page, 'open_sheets')).length, 1);
+});
