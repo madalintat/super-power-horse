@@ -295,6 +295,14 @@ impl Gateway {
             let _ = req.respond(error(400, "Give the words to say in \"input\"."));
             return;
         };
+        // OpenAI's own limit; longer text would hold the processor for minutes
+        if text.chars().count() > 4096 {
+            let _ = req.respond(error(
+                413,
+                "That is too much to say at once: 4096 characters at most.",
+            ));
+            return;
+        }
         let (tts, models_dir) = {
             let r = self.routes.read().unwrap();
             (r.tts.clone(), r.models_dir.clone())
@@ -306,6 +314,9 @@ impl Gateway {
             ));
             return;
         }
+        // one at a time: each run takes the whole processor
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // fetched on first use, like the panel's Speak
         let made = crate::speak::ensure_voice(&models_dir, &mut |_, _| {}).and_then(|voice| {
             let scratch = crate::listen::Scratch::new()?;
@@ -1002,6 +1013,8 @@ mod tests {
         assert_eq!(res.content_type(), "audio/wav");
         assert_eq!(res.into_string().unwrap(), "RIFFGood morning");
         assert_eq!(speech(r#"{"model":"speak"}"#).status, 400);
+        let long = serde_json::json!({"input": "a".repeat(4097)}).to_string();
+        assert_eq!(speech(&long).status, 413);
     }
 
     #[test]
