@@ -1,0 +1,327 @@
+//! Speak: words to sound on the processor, with llama.cpp's own `llama-tts`
+//! and the Kokoro voice (Apache-2.0). Why these: docs/plans/2026-12-14-slice-7-speak.md.
+use crate::hub::{self, Fit, HubFile, Pick};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const VOICE_REPO: &str = "ggml-org/Kokoro-82M-GGUF";
+/// The voice's two files: name, size and sha256, as Hugging Face publishes them.
+const VOICE_FILES: [(&str, u64, &str); 2] = [
+    (
+        "Kokoro-82M-F32.gguf",
+        61_774_240,
+        "be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e",
+    ),
+    (
+        "mmproj-Kokoro-82M-F16.gguf",
+        208_456_512,
+        "071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d",
+    ),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Voice {
+    pub model: PathBuf,
+    pub mmproj: PathBuf,
+}
+
+pub fn ensure_voice(models_dir: &Path, on: &mut dyn FnMut(u64, u64)) -> Result<Voice, String> {
+    ensure_voice_from(hub::HUB, models_dir, on)
+}
+
+/// The voice in `<models>/voices/Kokoro-82M-GGUF/`, downloaded and checked first when missing.
+pub fn ensure_voice_from(
+    base: &str,
+    models_dir: &Path,
+    on: &mut dyn FnMut(u64, u64),
+) -> Result<Voice, String> {
+    let dir = models_dir
+        .join("voices")
+        .join(VOICE_REPO.rsplit('/').next().unwrap_or(""));
+    let voice = Voice {
+        model: dir.join(VOICE_FILES[0].0),
+        mmproj: dir.join(VOICE_FILES[1].0),
+    };
+    let here = |p: &Path, size| std::fs::metadata(p).is_ok_and(|m| m.len() == size);
+    if here(&voice.model, VOICE_FILES[0].1) && here(&voice.mmproj, VOICE_FILES[1].1) {
+        return Ok(voice);
+    }
+    let files: Vec<HubFile> = VOICE_FILES
+        .iter()
+        .map(|(path, size, sha256)| HubFile {
+            path: path.to_string(),
+            size: *size,
+            sha256: sha256.to_string(),
+        })
+        .collect();
+    let pick = Pick {
+        repo: VOICE_REPO.into(),
+        quant: "F32".into(),
+        size: files.iter().map(|f| f.size).sum(),
+        files,
+        fit: Fit::Slower,
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    hub::download_from(base, &pick, &models_dir.join("voices"), on, &stop)?;
+    Ok(voice)
+}
+
+/// The text in pieces that end a sentence, each long enough to be worth a run
+/// of the engine (so "Dr. Smith" stays together).
+pub fn sentences(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut piece = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        piece.push(c);
+        let ends =
+            matches!(c, '.' | '!' | '?' | '…') && chars.peek().is_none_or(|n| n.is_whitespace());
+        if ends && piece.trim().chars().count() >= 30 {
+            out.push(piece.trim().to_string());
+            piece.clear();
+        }
+    }
+    if !piece.trim().is_empty() {
+        out.push(piece.trim().to_string());
+    }
+    out
+}
+
+/// Writes `text` spoken into the WAV file `out`, which must not exist yet.
+pub fn synthesize(tts: &Path, voice: &Voice, text: &str, out: &Path) -> Result<(), String> {
+    if out.exists() {
+        return Err(format!(
+            "{} is already there. Nothing was changed.",
+            out.display()
+        ));
+    }
+    let ran = Command::new(tts)
+        .arg("-m")
+        .arg(&voice.model)
+        .arg("-mm")
+        .arg(&voice.mmproj)
+        .args(["-p", text, "-o"])
+        .arg(out)
+        .args(["--device", "none", "-ngl", "0"])
+        // the graphics card is for talk and pictures; also keeps CUDA from taking room on it
+        .env("CUDA_VISIBLE_DEVICES", "")
+        .output()
+        .map_err(|e| format!("Could not start the voice engine: {e}"))?;
+    if ran.status.success() && out.is_file() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(out);
+    let log = String::from_utf8_lossy(&ran.stderr);
+    let said = log
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    Err(format!(
+        "Could not make the speech. The engine said: {}",
+        said.trim()
+    ))
+}
+
+/// Says `text` through `player` (pw-play), making the next sentence while one plays.
+pub fn speak(tts: &Path, voice: &Voice, text: &str, player: &Path) -> Result<(), String> {
+    let scratch = crate::listen::Scratch::new()?;
+    let pieces = sentences(text);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (scratch, pieces) = (&scratch, &pieces);
+    std::thread::scope(|s| {
+        // the maker owns the sender, so the player's loop ends when the maker does
+        s.spawn(move || {
+            for (i, piece) in pieces.iter().enumerate() {
+                let wav = scratch.path().join(format!("{i}.wav"));
+                let made = synthesize(tts, voice, piece, &wav).map(|_| wav);
+                let failed = made.is_err();
+                if tx.send(made).is_err() || failed {
+                    return; // the player stopped, or there is nothing more to say
+                }
+            }
+        });
+        for made in rx {
+            let wav = made?;
+            let played = Command::new(player)
+                .arg(&wav)
+                .status()
+                .map_err(|e| format!("Could not play the sound: {e}"))?;
+            if !played.success() {
+                return Err("Could not play the sound.".to_string());
+            }
+            let _ = std::fs::remove_file(&wav);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Writes the words it was given into the `-o` file, and its arguments into `args`.
+    fn fake_tts(dir: &Path) -> PathBuf {
+        let args = dir.join("args");
+        fake(
+            dir,
+            "llama-tts",
+            &format!(
+                r#"printf '%s\n' "$@" > '{}'
+while [ $# -gt 0 ]; do case "$1" in -p) t="$2"; shift;; -o) o="$2"; shift;; esac; shift; done
+printf '%s|' "$t" > "$o""#,
+                args.display()
+            ),
+        )
+    }
+
+    fn voice(d: &Path) -> Voice {
+        Voice {
+            model: d.join("k.gguf"),
+            mmproj: d.join("mmproj-k.gguf"),
+        }
+    }
+
+    #[test]
+    fn sentences_split_at_their_ends_and_short_ones_stay_with_the_next() {
+        assert_eq!(
+            sentences("Dr. Smith went to the shops today. Did he buy bread?  Yes!\nHe bought two loaves and a cake…"),
+            [
+                "Dr. Smith went to the shops today.",
+                "Did he buy bread?  Yes!\nHe bought two loaves and a cake…"
+            ]
+        );
+        assert_eq!(sentences("no marks at all here"), ["no marks at all here"]);
+        assert_eq!(sentences("version 1.5 is out"), ["version 1.5 is out"]);
+        assert!(sentences("  \n ").is_empty());
+    }
+
+    #[test]
+    fn synthesize_runs_the_voice_on_the_processor() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out.wav");
+        synthesize(&fake_tts(d.path()), &voice(d.path()), "-hello there", &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "-hello there|");
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        let v = voice(d.path());
+        let want = format!(
+            "-m\n{}\n-mm\n{}\n-p\n-hello there\n-o\n{}\n--device\nnone\n-ngl\n0\n",
+            v.model.display(),
+            v.mmproj.display(),
+            out.display()
+        );
+        assert_eq!(args, want);
+    }
+
+    #[test]
+    fn synthesize_never_replaces_a_file() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("mine.wav");
+        std::fs::write(&out, "keep").unwrap();
+        let e = synthesize(&fake_tts(d.path()), &voice(d.path()), "hi", &out).unwrap_err();
+        assert!(e.contains("already there") && e.contains("mine.wav"), "{e}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_failing_engine_says_why_and_leaves_no_file() {
+        let d = tempfile::tempdir().unwrap();
+        let tts = fake(
+            d.path(),
+            "llama-tts",
+            r#"while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done
+echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
+        );
+        let out = d.path().join("out.wav");
+        let e = synthesize(&tts, &voice(d.path()), "hi", &out).unwrap_err();
+        assert_eq!(
+            e,
+            "Could not make the speech. The engine said: failed to load model"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn speak_plays_every_sentence_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'", log.display()),
+        );
+        speak(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            "The first sentence is right here. The second one comes after it. And a third.",
+            &player,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "The first sentence is right here.|The second one comes after it.|And a third.|"
+        );
+    }
+
+    #[test]
+    fn speak_without_a_player_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let player = fake(d.path(), "pw-play", "exit 1");
+        let e = speak(&fake_tts(d.path()), &voice(d.path()), "Hello.", &player).unwrap_err();
+        assert!(e.starts_with("Could not play the sound"), "{e}");
+        let e = speak(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            "Hello.",
+            &d.path().join("nowhere"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Could not play the sound"), "{e}");
+    }
+
+    #[test]
+    fn a_voice_already_here_is_used_without_the_network() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("voices/Kokoro-82M-GGUF");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, size, _) in VOICE_FILES {
+            std::fs::File::create(dir.join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        let mut called = false;
+        let v =
+            ensure_voice_from("http://127.0.0.1:9", d.path(), &mut |_, _| called = true).unwrap();
+        assert_eq!(
+            v,
+            Voice {
+                model: dir.join("Kokoro-82M-F32.gguf"),
+                mmproj: dir.join("mmproj-Kokoro-82M-F16.gguf"),
+            }
+        );
+        assert!(!called, "no progress when nothing is fetched");
+    }
+
+    #[test]
+    fn a_different_file_in_the_voices_place_is_never_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("voices/Kokoro-82M-GGUF");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Kokoro-82M-F32.gguf"), "mine").unwrap();
+        let e = ensure_voice_from("http://127.0.0.1:9", d.path(), &mut |_, _| {}).unwrap_err();
+        assert!(e.contains("different file"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Kokoro-82M-F32.gguf")).unwrap(),
+            "mine"
+        );
+    }
+}

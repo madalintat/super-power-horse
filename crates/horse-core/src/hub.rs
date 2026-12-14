@@ -44,7 +44,7 @@ pub struct Pick {
     pub fit: Fit,
 }
 
-const HUB: &str = "https://huggingface.co";
+pub(crate) const HUB: &str = "https://huggingface.co";
 /// Preferred versions, best first: 4-bit keeps most of the quality at a quarter of the size.
 const PREFS: &[&str] = &[
     "Q4_K_M", "Q4_K_XL", "Q4_K_S", "IQ4_XS", "IQ4_NL", "Q4_0", "Q5_K_M", "Q5_K_S", "Q6_K", "Q8_0",
