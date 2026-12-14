@@ -128,7 +128,14 @@ fn ask(
             let s = app.state::<Shared>();
             s.busy.fetch_sub(1, Ordering::SeqCst);
             if !words.is_empty() {
-                crate::sheets::keep_answer(&s.conversation, &asked, &words, &answered_by, started);
+                crate::sheets::keep_answer(
+                    &horse_core::sheets::root(),
+                    &s.conversation,
+                    &asked,
+                    &words,
+                    &answered_by,
+                    started,
+                );
             }
         }
     });

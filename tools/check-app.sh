@@ -17,7 +17,7 @@ printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway
 mkdir -p "$T/config/super-power-horse" "$T/data/super-power-horse/engines" "$T/home" "$T/bin"
 printf '{"gateway_port": %d, "key": "horse-check", "models_dir": "%s", "preset": %s, "aliases": {"talk": "%s"}}' \
   $((20000 + $$ % 20000)) "$MODELS" "$PRESET" "$TALK" > "$T/config/super-power-horse/config.json"
-for e in "$REAL_DATA"/engines/*/; do ln -s "$e" "$T/data/super-power-horse/engines/$(basename "$e")"; done
+for e in "$REAL_DATA"/engines/*/; do [ -d "$e" ] && ln -s "$e" "$T/data/super-power-horse/engines/$(basename "$e")"; done
 # words said out loud go into a stand-in player, never into the room
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/pw-play"; chmod +x "$T/bin/pw-play"
 export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman

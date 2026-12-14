@@ -202,3 +202,5 @@ $('#computer').addEventListener('click', computer);
 
 // the keys start in the stack
 load(undefined, true);
+// the panel keeps making sheets while this window waits behind others
+window.addEventListener('focus', () => load(openId));

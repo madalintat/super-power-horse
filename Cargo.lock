@@ -1641,6 +1641,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tiny_http",
 ]
 

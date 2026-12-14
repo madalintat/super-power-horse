@@ -2,13 +2,18 @@
 //! full-app window that shows them with the facts of this computer.
 use base64::Engine as _;
 use horse_core::sheets::{self, Kind, Sheet};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
 /// Saves a new sheet. Keeping it never gets in the way of the answer itself.
 pub(crate) fn keep(sheet: &Sheet, files: &[(&str, &[u8])]) -> Option<String> {
-    match sheets::save(&sheets::root(), sheet, files) {
+    keep_in(&sheets::root(), sheet, files)
+}
+
+fn keep_in(root: &Path, sheet: &Sheet, files: &[(&str, &[u8])]) -> Option<String> {
+    match sheets::save(root, sheet, files) {
         Ok(id) => {
             if crate::app::selftest().is_some() {
                 eprintln!("selftest: sheet {id}");
@@ -32,7 +37,9 @@ pub(crate) fn finished(kind: Kind, prompt: &str, started: Instant) -> Sheet {
 
 /// An answer in the conversation: the first one starts its sheet, the next
 /// ones add to it. `asked` is what was sent, ending with the question.
+/// Once its sheet is deleted, what came before is never written again.
 pub(crate) fn keep_answer(
+    root: &Path,
     conversation: &Mutex<Option<Sheet>>,
     asked: &[(String, String)],
     answer: &str,
@@ -43,23 +50,39 @@ pub(crate) fn keep_answer(
     let mut c = conversation.lock().unwrap();
     let answered = ("assistant".to_string(), answer.to_string());
     let took_ms = started.elapsed().as_millis() as u64;
-    match c.as_mut() {
-        Some(s) => {
-            s.turns.extend([question.clone(), answered]);
+    let forgotten = match c.as_mut() {
+        Some(s) if !s.id.is_empty() => {
+            s.turns.extend([question.clone(), answered.clone()]);
             (s.model, s.took_ms) = (Some(model.into()), took_ms);
-            if let Err(e) = sheets::update(&sheets::root(), &s.id.clone(), s) {
-                eprintln!("Could not keep the sheet: {e}");
+            match sheets::update(root, &s.id.clone(), s) {
+                Ok(()) => return,
+                // deleted outside the app: the same as deleted in it
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => return eprintln!("Could not keep the sheet: {e}"),
             }
         }
-        None => {
-            let mut s = finished(Kind::Ask, &question.1, started);
-            s.turns = asked.iter().cloned().chain([answered]).collect();
-            s.model = Some(model.into());
-            if let Some(id) = keep(&s, &[]) {
-                s.id = id;
-                *c = Some(s);
-            }
-        }
+        Some(_) => true,
+        None => false,
+    };
+    let mut s = finished(Kind::Ask, &question.1, started);
+    s.turns = if forgotten {
+        vec![question.clone(), answered]
+    } else {
+        asked.iter().cloned().chain([answered]).collect()
+    };
+    s.model = Some(model.into());
+    if let Some(id) = keep_in(root, &s, &[]) {
+        s.id = id;
+        *c = Some(s);
+    }
+}
+
+/// The conversation's sheet `id` is being deleted: what it held is never saved again.
+fn forget(conversation: &Mutex<Option<Sheet>>, id: &str) {
+    let mut c = conversation.lock().unwrap();
+    if c.as_ref().is_some_and(|s| s.id == id) {
+        // an empty id marks it: the next answer starts a sheet of its own
+        *c = Some(Sheet::new(Kind::Ask, ""));
     }
 }
 
@@ -79,11 +102,7 @@ pub fn sheet_file(id: String, name: String) -> Result<String, String> {
 #[tauri::command]
 pub fn delete_sheet(id: String, app: AppHandle) -> Result<(), String> {
     // the conversation going on in the panel starts a new sheet once its own is gone
-    let shared = app.state::<crate::app::Shared>();
-    let mut c = shared.conversation.lock().unwrap();
-    if c.as_ref().is_some_and(|s| s.id == id) {
-        *c = None;
-    }
+    forget(&app.state::<crate::app::Shared>().conversation, &id);
     sheets::delete(&sheets::root(), &id).map_err(|e| e.to_string())
 }
 
@@ -124,5 +143,54 @@ pub fn show(app: &AppHandle) {
     .build();
     if let Err(e) = made {
         eprintln!("Could not open the sheets: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(role: &str, text: &str) -> (String, String) {
+        (role.into(), text.into())
+    }
+
+    fn only_sheet(root: &std::path::Path) -> Sheet {
+        let all = sheets::list(root);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_deleted_conversation_never_comes_back_with_the_next_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let q1 = turn("user", "my secret");
+        keep_answer(d.path(), &c, std::slice::from_ref(&q1), "noted", "m", Instant::now());
+        let id = only_sheet(d.path()).id;
+        forget(&c, &id);
+        sheets::delete(d.path(), &id).unwrap();
+        let asked = [q1, turn("assistant", "noted"), turn("user", "the weather?")];
+        keep_answer(d.path(), &c, &asked, "sunny", "m", Instant::now());
+        let s = only_sheet(d.path());
+        assert_eq!(
+            s.turns,
+            vec![turn("user", "the weather?"), turn("assistant", "sunny")]
+        );
+    }
+
+    #[test]
+    fn a_conversation_whose_folder_went_away_starts_a_new_sheet() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let q1 = turn("user", "first");
+        keep_answer(d.path(), &c, std::slice::from_ref(&q1), "one", "m", Instant::now());
+        sheets::delete(d.path(), &only_sheet(d.path()).id).unwrap();
+        let asked = [q1, turn("assistant", "one"), turn("user", "second")];
+        keep_answer(d.path(), &c, &asked, "two", "m", Instant::now());
+        let s = only_sheet(d.path());
+        assert_eq!(
+            s.turns,
+            vec![turn("user", "second"), turn("assistant", "two")]
+        );
     }
 }

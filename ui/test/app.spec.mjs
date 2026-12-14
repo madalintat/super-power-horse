@@ -51,7 +51,7 @@ async function open(over = {}) {
     let sheets = s.sheets;
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
       window.__calls.push([cmd, args]);
-      if (cmd === 'list_sheets') return sheets;
+      if (cmd === 'list_sheets') return window.__more ? [...window.__more, ...sheets] : sheets;
       if (cmd === 'sheet_file') return s.png;
       if (cmd === 'delete_sheet') { sheets = sheets.filter(x => x.id !== args.id); return null; }
       if (cmd === 'this_computer') return s.computer;
@@ -80,6 +80,15 @@ test('the stack lists every sheet newest first and opens the newest', async () =
   assert.match(facts, /4 seconds/);
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${SHOTS}/app-ask.png` });
+});
+
+test('coming back to the window shows what the panel made meanwhile, and keeps the open sheet', async () => {
+  const page = await open();
+  await page.locator('.stack [role="option"]').nth(1).click();
+  const was = await page.locator('.stack [aria-selected="true"] b').innerText();
+  await page.evaluate(s => { window.__more = [{ ...s, id: 'new-one', title: 'Made in the panel just now' }]; window.dispatchEvent(new Event('focus')); }, SHEETS[0]);
+  await page.waitForSelector('.stack [role="option"] b:text("Made in the panel just now")');
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), was);
 });
 
 test('a picture, a recording and spoken words open as what they are', async () => {
