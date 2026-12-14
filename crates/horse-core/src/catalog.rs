@@ -591,4 +591,65 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("not a model name"), "{err}");
     }
+
+    /// The real thing on the smallest file of the catalog: stopped half-way,
+    /// carried on, and checked. HORSE_REAL_DIR keeps the result to look at.
+    #[test]
+    #[ignore = "downloads 62 MB from huggingface.co"]
+    fn the_real_hub_stops_half_way_and_carries_on() {
+        let small = catalog()
+            .iter()
+            .flat_map(|e| e.files.iter().map(move |f| (e, f)))
+            .min_by_key(|(_, f)| f.size)
+            .unwrap();
+        let mut one = small.0.clone();
+        one.files = vec![small.1.clone()];
+        let t = tempfile::tempdir().unwrap();
+        let dir = std::env::var_os("HORSE_REAL_DIR").map_or(t.path().to_path_buf(), PathBuf::from);
+        let dest = dir.join(save_path(&one, small.1));
+        println!(
+            "{} ({} bytes) into {}",
+            small.1.path,
+            small.1.size,
+            dest.display()
+        );
+        let stop = AtomicBool::new(false);
+        let half = small.1.size / 2;
+        let err = download(
+            &[&one],
+            &dir,
+            &mut |d, _| {
+                if d >= half {
+                    stop.store(true, Ordering::SeqCst)
+                }
+            },
+            &stop,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Stopped.");
+        let part = format!("{}.part", dest.display());
+        let kept = std::fs::metadata(&part).unwrap().len();
+        println!("stopped: {kept} bytes kept in {part}");
+        assert!(kept >= half && kept < small.1.size && !dest.exists());
+        // a server that ignored the Range would send progress back under `kept`
+        let (mut first, mut lowest) = (None, u64::MAX);
+        download(
+            &[&one],
+            &dir,
+            &mut |d, _| {
+                first.get_or_insert(d);
+                lowest = lowest.min(d);
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        println!("carried on from {} bytes", first.unwrap());
+        assert_eq!((first, lowest), (Some(kept), kept));
+        let got: String = Sha256::digest(std::fs::read(&dest).unwrap())
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect();
+        println!("sha256 {got}");
+        assert_eq!(got, small.1.sha256);
+    }
 }

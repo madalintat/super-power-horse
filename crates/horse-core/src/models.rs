@@ -107,7 +107,7 @@ pub fn import(
     (models, notes)
 }
 
-fn is_transcriber(m: &LocalModel) -> bool {
+pub fn is_transcriber(m: &LocalModel) -> bool {
     m.id.contains("transcribe") || m.id.contains("whisper")
 }
 

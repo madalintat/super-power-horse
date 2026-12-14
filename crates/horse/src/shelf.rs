@@ -2,7 +2,7 @@
 //! is used for, whether it is on the card right now, and getting more.
 use crate::app::{Msg, Shared};
 use horse_core::gateway::Routes;
-use horse_core::{config, hub, live, machine, models::LocalModel, scanner};
+use horse_core::{catalog, config, hub, live, machine, models, models::LocalModel, scanner};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -226,6 +226,20 @@ pub enum Fetch {
 /// folder, then restarts the engine with it. One download at a time.
 #[tauri::command]
 pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
+    fetch_then_restart(app, on, move |vram, ram, dir, progress, stop| {
+        hub::plan(&repo, vram, ram).and_then(|p| hub::download(&p, dir, progress, stop).map(|_| ()))
+    })
+}
+
+/// Runs a download on its own thread with progress on `on`, then restarts the
+/// engine so the new models are used. One download at a time; Stop stops it.
+fn fetch_then_restart(
+    app: AppHandle,
+    on: Channel<Fetch>,
+    job: impl FnOnce(u64, u64, &Path, &mut dyn FnMut(u64, u64), &AtomicBool) -> Result<(), String>
+        + Send
+        + 'static,
+) -> Result<(), String> {
     let state = app.state::<Shared>();
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -240,16 +254,15 @@ pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), 
     std::thread::spawn(move || {
         let shared = app2.state::<Shared>();
         shared.busy.fetch_add(1, Ordering::SeqCst);
-        let result = hub::plan(&repo, vram, ram).and_then(|p| {
-            hub::download(
-                &p,
-                &dir,
-                &mut |done, total| {
-                    let _ = on.send(Fetch::Progress { done, total });
-                },
-                &stop,
-            )
-        });
+        let result = job(
+            vram,
+            ram,
+            &dir,
+            &mut |done, total| {
+                let _ = on.send(Fetch::Progress { done, total });
+            },
+            &stop,
+        );
         shared.busy.fetch_sub(1, Ordering::SeqCst);
         *shared.shelf.downloading.lock().unwrap() = None;
         match result {
@@ -265,6 +278,111 @@ pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), 
         }
     });
     Ok(())
+}
+
+/// Folders other apps keep models in, under the home folder.
+const ELSEWHERE: &[&str] = &[
+    "models",
+    ".cache/llama.cpp",
+    ".lmstudio/models",
+    ".cache/lm-studio/models",
+    ".cache/huggingface/hub",
+    "Downloads",
+];
+
+#[derive(Serialize)]
+pub struct Folder {
+    path: String,
+    /// The path as people write it: `~/Downloads`.
+    label: String,
+    models: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct FirstRun {
+    /// What this computer can do, in plain words.
+    can: String,
+    /// Folders with talk models in them, to use with no download.
+    found: Vec<Folder>,
+    starter: catalog::Pack,
+    talk: catalog::Pack,
+}
+
+fn talk_models(preset: Option<&Path>, dir: &Path) -> Vec<String> {
+    models::import(preset, dir, &|p| p.exists())
+        .0
+        .iter()
+        .filter(|m| !models::is_transcriber(m))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+fn found_elsewhere(models_dir: &Path) -> Vec<Folder> {
+    let home = dirs::home_dir().unwrap_or_default();
+    ELSEWHERE
+        .iter()
+        .map(|d| (home.join(d), format!("~/{d}")))
+        .filter(|(d, _)| d != models_dir && d.is_dir())
+        .filter_map(|(d, label)| {
+            let models = talk_models(None, &d);
+            (!models.is_empty()).then(|| Folder {
+                path: d.to_string_lossy().into(),
+                label,
+                models,
+            })
+        })
+        .collect()
+}
+
+/// What the first-run sheet shows, or nothing when there is a model to talk to.
+#[tauri::command]
+pub async fn first_run() -> Result<Option<FirstRun>, String> {
+    let cfg = config::load_or_create()?;
+    if !talk_models(cfg.preset.as_deref(), &cfg.models_dir).is_empty() {
+        return Ok(None);
+    }
+    let m = machine::detect();
+    Ok(Some(FirstRun {
+        can: catalog::can_do(&m),
+        found: found_elsewhere(&cfg.models_dir),
+        starter: catalog::pack(&catalog::starter(m.class), &cfg.models_dir),
+        talk: catalog::pack(&catalog::just_talk(m.class), &cfg.models_dir),
+    }))
+}
+
+/// Uses the models in a folder the first-run sheet found: it becomes the
+/// models folder, and the engine starts with them.
+#[tauri::command]
+pub fn use_folder(path: String, state: State<'_, Shared>) -> Result<(), String> {
+    let dir = Path::new(&path);
+    let models_dir = state.shelf.room.lock().unwrap().2.clone();
+    if !found_elsewhere(&models_dir)
+        .iter()
+        .any(|f| Path::new(&f.path) == dir)
+    {
+        return Err(format!("There are no models to use in {path}."));
+    }
+    config::use_models_dir(dir)?;
+    state.shelf.room.lock().unwrap().2 = dir.to_path_buf();
+    if let Some(tx) = state.engine.lock().unwrap().as_ref() {
+        let _ = tx.send(Msg::Restart);
+    }
+    Ok(())
+}
+
+/// Downloads the starter pack (`starter`) or just the quick model (`talk`)
+/// for this computer, then restarts the engine with them.
+#[tauri::command]
+pub fn get_pack(which: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
+    let class = machine::detect().class;
+    let entries = match which.as_str() {
+        "starter" => catalog::starter(class),
+        "talk" => catalog::just_talk(class),
+        _ => return Err(format!("There is no pack called \"{which}\".")),
+    };
+    fetch_then_restart(app, on, move |_, _, dir, progress, stop| {
+        catalog::download(&entries, dir, progress, stop)
+    })
 }
 
 #[tauri::command]

@@ -1,7 +1,7 @@
 // The dropdown: one box; the answer is written onto the sheet while the horse runs.
 import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
 import { render } from './markdown.js';
-import { setupModels } from './models.js';
+import { setupModels, setupFirstRun } from './models.js';
 import { setupDrawing } from './drawing.js';
 import { placeCard } from './place.js';
 
@@ -65,10 +65,12 @@ async function poll() {
   }
   if (status.kind === 'Failed') {
     busy('start', false);
-    foot('Could not start', status.text);
+    // no model to talk to: the first-run sheet says what to do instead
+    if (!(await first.check())) foot('Could not start', status.text);
     return setTimeout(poll, 2000);
   }
   busy('start', false);
+  first.done();
   if (was !== 'Ready') shelf.refresh();
   if (selftest === 'got' && was === 'Starting') {
     selftest = 'asked';
@@ -409,6 +411,14 @@ const shelf = setupModels({
   },
 });
 $('#models').addEventListener('click', () => shelf.show());
+const first = setupFirstRun({
+  invoke, Channel, busy, foot,
+  // the first-run check (HORSE_SELFTEST=first): say the sheet is up and what it offers
+  onShow: d => {
+    if (selftest !== 'first') return;
+    invoke('selftest_step', { step: `first ${d.starter.models.length} models ${d.starter.size} bytes, ${d.found.length} folders found` });
+  },
+});
 shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {

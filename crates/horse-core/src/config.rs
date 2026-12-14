@@ -75,14 +75,12 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
     }
 }
 
-/// Remembers that `role` (talk, quick, see...) means model `id`. Written to a
-/// private temporary file and renamed over the old one, so a crash never
-/// leaves half a settings file (and never loses the key).
-pub fn choose_at(path: &Path, role: &str, id: &str) -> Result<(), String> {
+/// Changes the settings: written to a private temporary file and renamed
+/// over the old one, so a crash never leaves half a settings file (and never
+/// loses the key).
+fn update_at(path: &Path, change: impl FnOnce(&mut Config)) -> Result<(), String> {
     let mut c = load_or_create_at(path)?;
-    c.aliases
-        .get_or_insert_with(BTreeMap::new)
-        .insert(role.to_string(), id.to_string());
+    change(&mut c);
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
@@ -95,6 +93,24 @@ pub fn choose_at(path: &Path, role: &str, id: &str) -> Result<(), String> {
         .and_then(|_| f.sync_all())
         .and_then(|_| std::fs::rename(&tmp, path))
         .map_err(|e| format!("Could not save settings to {}: {e}", path.display()))
+}
+
+/// Remembers that `role` (talk, quick, see...) means model `id`.
+pub fn choose_at(path: &Path, role: &str, id: &str) -> Result<(), String> {
+    update_at(path, |c| {
+        c.aliases
+            .get_or_insert_with(BTreeMap::new)
+            .insert(role.to_string(), id.to_string());
+    })
+}
+
+/// Models are looked for, and downloaded, in `dir` from now on.
+pub fn use_models_dir_at(path: &Path, dir: &Path) -> Result<(), String> {
+    update_at(path, |c| c.models_dir = dir.to_path_buf())
+}
+
+pub fn use_models_dir(dir: &Path) -> Result<(), String> {
+    use_models_dir_at(&config_path(), dir)
 }
 
 pub fn choose(role: &str, id: &str) -> Result<(), String> {
@@ -119,6 +135,21 @@ pub fn merged_aliases(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_new_models_folder_is_kept_with_the_key() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let key = load_or_create_at(&p).unwrap().key;
+        use_models_dir_at(&p, Path::new("/somewhere/models")).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!(c.models_dir, Path::new("/somewhere/models"));
+        assert_eq!(c.key, key);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn first_load_creates_a_private_file_with_a_key() {

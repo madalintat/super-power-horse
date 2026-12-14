@@ -42,6 +42,8 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
 
+**First run.** With no model to talk to yet, the dropdown says what this computer can do and offers the models it found in other folders (`~/Downloads`, LM Studio's, llama.cpp's, Hugging Face's), to use as they are. **Get the starter pack** shows its size and time before anything is fetched: on a 4 GB card that is MiniCPM 5, Qwen 3.6 35B-A3B, LFM3 1.7B, Cohere Transcribe nano, FLUX 3 Klein and Kokoro, 34 GB. **Just talk for now** gets only LFM3 1.7B (1.7 GB). Each licence is listed in plain words under the buttons. Downloads carry on from where they stopped, are checked against their published fingerprints, never replace a file already there, and Stop stops them. The models come from the catalog shipped with the app, `crates/horse-core/catalog.json`.
+
 <br clear="right">
 
 **The command line**, for scripts and for every other app:
