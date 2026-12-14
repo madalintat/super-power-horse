@@ -71,8 +71,8 @@ async function poll() {
 
 /* asking */
 function send(q) {
-  messages.push(['user', q]);
-  messages = messages.slice(-MAX_TURNS * 2);
+  // whole turns only, oldest first, so it always starts with a question
+  messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
   answer.textContent = '';
   show('asking');
@@ -100,7 +100,9 @@ function send(q) {
 function finish(me, error) {
   if (me.done) return;
   me.done = true;
+  // a question with no answer is dropped, so the conversation keeps alternating
   if (me.words) messages.push(['assistant', me.words]);
+  else messages.pop();
   show('answered');
   setWorking(false);
   if (error) {

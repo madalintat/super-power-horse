@@ -147,3 +147,30 @@ test('a failed start says why in plain words', async () => {
   await page.waitForSelector('.foot .state:text("Could not start")');
   assert.equal(await page.locator('.foot .detail').innerText(), 'No models found in /home/x/models.');
 });
+
+test('a failed answer leaves no lone question in the conversation', async () => {
+  const page = await open({ ...READY, pieces: [{ kind: 'Failed', text: 'The engine is not running.' }] });
+  await page.fill('#q', 'First?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.fill('#q', 'Second?');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
+  const asks = await calls(page, 'ask');
+  assert.deepEqual(asks[1][1].messages, [['user', 'Second?']]);
+});
+
+test('a long conversation is trimmed to whole turns, starting with a question', async () => {
+  const page = await open({ ...READY, pieces: [...words('A.'), { kind: 'Done' }] });
+  for (let i = 0; i < 12; i++) {
+    await page.fill('#q', `Q${i}`);
+    await page.press('#q', 'Enter');
+    await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'ask').length === n && document.querySelector('.card').dataset.state === 'answered', i + 1);
+  }
+  const asks = await calls(page, 'ask');
+  const last = asks.at(-1)[1].messages;
+  assert.equal(last[0][0], 'user');
+  assert.equal(last.at(-1)[1], 'Q11');
+  assert.ok(last.length <= 19 && last.length % 2 === 1);
+  last.forEach(([role], i) => assert.equal(role, i % 2 ? 'assistant' : 'user'));
+});

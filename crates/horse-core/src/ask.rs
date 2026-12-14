@@ -3,7 +3,7 @@
 use serde::Serialize;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "text")]
@@ -36,13 +36,28 @@ pub fn parse_sse_line(line: &str) -> Option<Piece> {
 
 pub struct Asking {
     stop: Arc<AtomicBool>,
+    end: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Asking {
-    /// The answer ends with `Done` at the next piece and the connection is dropped,
-    /// which makes the engine stop writing.
+    /// The answer ends with `Done` now; the connection is dropped at the next
+    /// piece, which makes the engine stop writing.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        (self.end)();
+    }
+}
+
+/// Gives `p` to the receiver; after `Done` or `Failed` the receiver is gone,
+/// so whichever comes first, Stop or the stream, ends the answer exactly once.
+fn emit<F: FnMut(Piece)>(on: &Mutex<Option<F>>, p: Piece) {
+    let mut on = on.lock().unwrap();
+    let end = matches!(p, Piece::Done | Piece::Failed(_));
+    if let Some(f) = on.as_mut() {
+        f(p);
+    }
+    if end {
+        *on = None;
     }
 }
 
@@ -53,10 +68,16 @@ pub fn ask(
     key: &str,
     model: &str,
     messages: Vec<(String, String)>,
-    mut on: impl FnMut(Piece) + Send + 'static,
+    on: impl FnMut(Piece) + Send + 'static,
 ) -> Asking {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let sink = Arc::new(Mutex::new(Some(on)));
+    let end = {
+        let sink = sink.clone();
+        Box::new(move || emit(&sink, Piece::Done))
+    };
+    let on = move |p| emit(&sink, p);
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
     let auth = format!("Bearer {key}");
     let msgs: Vec<serde_json::Value> = messages
@@ -93,7 +114,7 @@ pub fn ask(
         }
         on(Piece::Done)
     });
-    Asking { stop }
+    Asking { stop, end }
 }
 
 #[cfg(test)]
@@ -201,6 +222,33 @@ mod tests {
             broke.recv_timeout(Duration::from_secs(5)).unwrap(),
             "the gateway never noticed the stop"
         );
+    }
+
+    #[test]
+    fn stop_before_the_first_word_is_done_at_once_and_only_once() {
+        // a gateway still reading the question: it accepts and says nothing for a while
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n");
+        });
+        let (tx, rx) = mpsc::channel();
+        let a = ask(
+            port,
+            "k",
+            "talk",
+            vec![("user".into(), "hi".into())],
+            move |p| {
+                let _ = tx.send(p);
+            },
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        a.stop();
+        assert_eq!(rx.recv_timeout(Duration::from_millis(50)), Ok(Piece::Done));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(rx.try_recv().is_err(), "nothing may follow Done");
     }
 
     #[test]
