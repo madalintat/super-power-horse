@@ -101,6 +101,11 @@ fn serve(cfg: config::Config) -> Result<(), String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let result = cmd::parse(&args).and_then(|c| {
+        if matches!(c, Cmd::Help | Cmd::Machine | Cmd::Models | Cmd::Key) {
+            // print-only commands end quietly when the reader goes (`horse models | head`);
+            // serve and the app keep ignoring it, so a client hanging up never kills them
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        }
         match c {
             Cmd::App => app::run(false),
             Cmd::Toggle => app::run(true),

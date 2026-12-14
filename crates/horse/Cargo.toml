@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 horse-core = { path = "../horse-core" }
 ctrlc = "3"
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 tiny_http = "0.12"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
