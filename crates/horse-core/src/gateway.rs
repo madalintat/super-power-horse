@@ -1,0 +1,433 @@
+//! The one local address other apps use. OpenAI-style chat, friendly model
+//! names (`talk`, `quick`...), a key, loopback only. Answers stream through.
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::Duration;
+use tiny_http::{Header, Method, Request, Response, StatusCode};
+
+/// Biggest request we accept (pictures arrive base64 inside the JSON).
+const MAX_BODY: u64 = 64 << 20;
+
+#[derive(Debug, Clone)]
+pub struct Gateway {
+    pub port: u16,
+    pub key: String,
+    pub aliases: BTreeMap<String, String>,
+    pub ids: Vec<String>,
+    pub upstream: u16,
+}
+
+pub fn new_key() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the system random source failed");
+    format!(
+        "horse-{}",
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+    )
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn header(k: &str, v: &str) -> Header {
+    Header::from_bytes(k, v).expect("valid header")
+}
+
+fn json_reply(status: u16, v: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_string(v.to_string())
+        .with_status_code(status)
+        .with_header(header("Content-Type", "application/json"))
+}
+
+fn error(status: u16, message: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    json_reply(
+        status,
+        &json!({"error": {"message": message, "type": "invalid_request_error"}}),
+    )
+}
+
+/// Writes the reply to the socket ourselves, flushing every piece as it
+/// arrives: tiny_http's own chunked writer holds pieces back in a buffer.
+pub fn stream_reply(
+    req: Request,
+    status: u16,
+    ctype: &str,
+    mut body: impl Read,
+) -> std::io::Result<()> {
+    let mut w = req.into_writer();
+    let reason = StatusCode(status).default_reason_phrase();
+    write!(w, "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?;
+    let mut buf = vec![0u8; 16 << 10];
+    loop {
+        let n = body.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        write!(w, "{n:x}\r\n")?;
+        w.write_all(&buf[..n])?;
+        w.write_all(b"\r\n")?;
+        w.flush()?;
+    }
+    w.write_all(b"0\r\n\r\n")?;
+    w.flush()
+}
+
+impl Gateway {
+    /// Which model a request means: nothing means `talk`, an alias means its
+    /// model, a model id means itself.
+    pub fn resolve(&self, model: Option<&str>) -> Result<String, String> {
+        let m = model.map(str::trim).unwrap_or("");
+        let m = if m.is_empty() { "talk" } else { m };
+        if let Some(id) = self.aliases.get(m) {
+            return Ok(id.clone());
+        }
+        if self.ids.iter().any(|i| i == m) {
+            return Ok(m.to_string());
+        }
+        let names: Vec<&str> = self
+            .aliases
+            .keys()
+            .chain(self.ids.iter())
+            .map(String::as_str)
+            .collect();
+        Err(format!(
+            "There is no model called \"{m}\" here. Use one of: {}.",
+            names.join(", ")
+        ))
+    }
+
+    fn authorized(&self, req: &Request) -> bool {
+        req.headers().iter().any(|h| {
+            let v = h.value.as_str();
+            (h.field.equiv("Authorization")
+                && v.strip_prefix("Bearer ")
+                    .is_some_and(|k| same(k.trim(), &self.key)))
+                || (h.field.equiv("x-api-key") && same(v.trim(), &self.key))
+        })
+    }
+
+    fn models(&self) -> Value {
+        let data: Vec<Value> = self
+            .aliases
+            .keys()
+            .chain(self.ids.iter())
+            .map(|id| json!({"id": id, "object": "model", "owned_by": "super-power-horse"}))
+            .collect();
+        json!({"object": "list", "data": data})
+    }
+
+    fn chat(&self, mut req: Request) {
+        let mut body = String::new();
+        if req
+            .as_reader()
+            .take(MAX_BODY)
+            .read_to_string(&mut body)
+            .is_err()
+        {
+            let _ = req.respond(error(400, "The request could not be read."));
+            return;
+        }
+        let mut v: Value = match serde_json::from_str(&body) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => {
+                let _ = req.respond(error(400, "The request is not valid JSON."));
+                return;
+            }
+        };
+        match self.resolve(v.get("model").and_then(Value::as_str)) {
+            Ok(id) => v["model"] = json!(id),
+            Err(msg) => {
+                let _ = req.respond(error(404, &msg));
+                return;
+            }
+        }
+        let url = format!("http://127.0.0.1:{}/v1/chat/completions", self.upstream);
+        // No read timeout: a careful model can think for minutes before writing.
+        let res = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .build()
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&v.to_string());
+        let upstream = match res {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => {
+                let _ = req.respond(error(502, &format!("The engine did not answer: {e}")));
+                return;
+            }
+        };
+        let status = upstream.status();
+        let ctype = upstream
+            .header("Content-Type")
+            .unwrap_or("application/json")
+            .to_string();
+        let _ = stream_reply(req, status, &ctype, upstream.into_reader());
+    }
+
+    fn handle(&self, req: Request) {
+        let path = req.url().split('?').next().unwrap_or("").to_string();
+        if (req.method(), path.as_str()) == (&Method::Get, "/health") {
+            let _ = req.respond(Response::from_string("ok"));
+            return;
+        }
+        if !self.authorized(&req) {
+            let _ = req.respond(error(
+                401,
+                "This address needs the key shown by `horse key`.",
+            ));
+            return;
+        }
+        match (req.method(), path.as_str()) {
+            (Method::Get, "/v1/models") => {
+                let _ = req.respond(json_reply(200, &self.models()));
+            }
+            (Method::Post, "/v1/chat/completions") => self.chat(req),
+            _ => {
+                let _ = req.respond(error(404, "Nothing lives at this path."));
+            }
+        }
+    }
+
+    /// Serves on 127.0.0.1 until the process ends; one thread per request.
+    pub fn serve(self) -> std::io::Result<()> {
+        let server =
+            tiny_http::Server::http(("127.0.0.1", self.port)).map_err(std::io::Error::other)?;
+        let me = Arc::new(self);
+        for req in server.incoming_requests() {
+            let me = me.clone();
+            std::thread::spawn(move || me.handle(req));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const CHAT: &str = r#"{"model":"talk","messages":[]}"#;
+
+    #[derive(Clone, Default)]
+    struct Upstream(Arc<Mutex<Vec<serde_json::Value>>>);
+    impl Upstream {
+        fn last_body(&self) -> serde_json::Value {
+            self.0.lock().unwrap().last().cloned().unwrap()
+        }
+        fn calls(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
+    /// Sends three chunks 300 ms apart.
+    struct Slow(u8);
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 3 {
+                return Ok(0);
+            }
+            if self.0 > 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            self.0 += 1;
+            let chunk = format!("data: {{\"n\":{}}}\n\n", self.0);
+            buf[..chunk.len()].copy_from_slice(chunk.as_bytes());
+            Ok(chunk.len())
+        }
+    }
+
+    fn fake_upstream() -> (u16, Upstream) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let up = Upstream::default();
+        let rec = up.clone();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let stream = v["stream"] == true;
+                rec.0.lock().unwrap().push(v);
+                if stream {
+                    let _ = stream_reply(req, 200, "text/event-stream", Slow(0));
+                } else {
+                    let _ = req.respond(tiny_http::Response::from_string(r#"{"choices":[]}"#));
+                }
+            }
+        });
+        (port, up)
+    }
+
+    fn start_pair() -> (Gateway, Upstream) {
+        let (upstream, up) = fake_upstream();
+        let g = Gateway {
+            port: crate::router::free_port(),
+            key: new_key(),
+            aliases: BTreeMap::from([
+                ("talk".into(), "minicpm5-15b-a2.5b".into()),
+                ("quick".into(), "lfm3-1.7b".into()),
+            ]),
+            ids: vec!["minicpm5-15b-a2.5b".into(), "lfm3-1.7b".into()],
+            upstream,
+        };
+        let run = g.clone();
+        std::thread::spawn(move || run.serve());
+        let t = Instant::now();
+        while ureq::get(&format!("http://127.0.0.1:{}/health", g.port))
+            .call()
+            .is_err()
+        {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "gateway never came up"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (g, up)
+    }
+
+    struct Reply {
+        status: u16,
+        body: String,
+    }
+    fn send(r: ureq::Request, key: Option<&str>, body: Option<&str>) -> Reply {
+        let r = match key {
+            Some(k) => r.set("Authorization", &format!("Bearer {k}")),
+            None => r,
+        };
+        let res = match body {
+            Some(b) => r.set("Content-Type", "application/json").send_string(b),
+            None => r.call(),
+        };
+        match res {
+            Ok(x) | Err(ureq::Error::Status(_, x)) => Reply {
+                status: x.status(),
+                body: x.into_string().unwrap(),
+            },
+            Err(e) => panic!("{e}"),
+        }
+    }
+    fn post(g: &Gateway, key: Option<&str>, body: &str) -> Reply {
+        send(
+            ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", g.port)),
+            key,
+            Some(body),
+        )
+    }
+
+    #[test]
+    fn missing_key_is_refused() {
+        let (g, up) = start_pair();
+        let r = post(&g, None, CHAT);
+        assert_eq!(r.status, 401);
+        assert!(r.body.contains("horse key"));
+        assert_eq!(up.calls(), 0);
+    }
+    #[test]
+    fn wrong_key_is_refused() {
+        let (g, _) = start_pair();
+        assert_eq!(post(&g, Some("nope"), CHAT).status, 401);
+    }
+    #[test]
+    fn x_api_key_header_works() {
+        let (g, _) = start_pair();
+        let r = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", g.port))
+            .set("x-api-key", &g.key);
+        assert_eq!(send(r, None, Some(CHAT)).status, 200);
+    }
+    #[test]
+    fn alias_is_rewritten_to_the_model_id() {
+        let (g, up) = start_pair();
+        assert_eq!(
+            post(&g, Some(&g.key), r#"{"model":"talk","messages":[]}"#).status,
+            200
+        );
+        assert_eq!(up.last_body()["model"], "minicpm5-15b-a2.5b");
+    }
+    #[test]
+    fn no_model_means_talk() {
+        let (g, up) = start_pair();
+        post(&g, Some(&g.key), r#"{"messages":[]}"#);
+        assert_eq!(up.last_body()["model"], "minicpm5-15b-a2.5b");
+    }
+    #[test]
+    fn unknown_model_is_404_and_lists_names() {
+        let (g, up) = start_pair();
+        let r = post(&g, Some(&g.key), r#"{"model":"gpt-9","messages":[]}"#);
+        assert_eq!(r.status, 404);
+        assert!(r.body.contains("talk") && r.body.contains("lfm3-1.7b"));
+        assert_eq!(up.calls(), 0);
+    }
+    #[test]
+    fn bad_json_is_400() {
+        let (g, up) = start_pair();
+        assert_eq!(post(&g, Some(&g.key), "{not json").status, 400);
+        assert_eq!(up.calls(), 0);
+    }
+    #[test]
+    fn models_list_has_aliases_and_ids() {
+        let (g, _) = start_pair();
+        let r = send(
+            ureq::get(&format!("http://127.0.0.1:{}/v1/models", g.port)),
+            Some(&g.key),
+            None,
+        );
+        assert_eq!(r.status, 200);
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        let ids: Vec<&str> = v["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"talk") && ids.contains(&"lfm3-1.7b"));
+        assert_eq!(v["data"][0]["owned_by"], "super-power-horse");
+    }
+    #[test]
+    fn stream_arrives_before_the_answer_ends() {
+        let (g, _) = start_pair();
+        let t = Instant::now();
+        let res = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", g.port))
+            .set("Authorization", &format!("Bearer {}", g.key))
+            .send_string(r#"{"model":"talk","stream":true,"messages":[]}"#)
+            .unwrap();
+        let mut r = res.into_reader();
+        let mut buf = [0u8; 64];
+        let n = r.read(&mut buf).unwrap();
+        assert!(
+            n > 0 && t.elapsed() < Duration::from_millis(500),
+            "first chunk after {:?}",
+            t.elapsed()
+        );
+        let mut rest = String::new();
+        r.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains("\"n\":3"));
+    }
+    #[test]
+    fn health_needs_no_key() {
+        let (g, _) = start_pair();
+        assert_eq!(
+            send(
+                ureq::get(&format!("http://127.0.0.1:{}/health", g.port)),
+                None,
+                None
+            )
+            .status,
+            200
+        );
+    }
+    #[test]
+    fn keys_are_random_and_marked() {
+        let (a, b) = (new_key(), new_key());
+        assert!(a.starts_with("horse-") && a.len() == 38 && a != b);
+    }
+}
