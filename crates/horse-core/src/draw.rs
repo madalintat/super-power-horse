@@ -315,6 +315,7 @@ impl Server {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         use std::process::{Command, Stdio};
+        tidy(run);
         // one folder per process: `horse draw` beside the app never touches the app's key
         let dir = &run.join(format!("draw-{}", std::process::id()));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -423,6 +424,24 @@ impl Server {
                 ));
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+}
+
+/// Removes the engine folders of processes that are gone (an app that quit
+/// does not tidy up), and the shared key and log older builds left.
+fn tidy(run: &Path) {
+    for f in ["draw.key", "draw.log"] {
+        let _ = std::fs::remove_file(run.join(f));
+    }
+    for e in std::fs::read_dir(run).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let gone = name
+            .strip_prefix("draw-")
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+        if gone {
+            let _ = std::fs::remove_dir_all(e.path());
         }
     }
 }
@@ -740,6 +759,25 @@ mod tests {
             llm: d.join("q.gguf"),
             vae: d.join("vae.safetensors"),
         }
+    }
+
+    #[test]
+    fn a_new_engine_clears_what_gone_processes_left_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        let gone = run.join("draw-999999999");
+        let alive = run.join(format!("draw-{}", std::os::unix::process::parent_id()));
+        for p in [&gone, &alive] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("draw.key"), "k").unwrap();
+        }
+        std::fs::write(run.join("draw.key"), "old").unwrap();
+        std::fs::write(run.join("models.ini"), "keep").unwrap();
+        let _s = Server::start(&fake_sd(d.path(), "sleep 30"), &set(d.path()), &run).unwrap();
+        assert!(!gone.exists());
+        assert!(!run.join("draw.key").exists());
+        assert!(alive.exists());
+        assert!(run.join("models.ini").exists());
     }
 
     #[test]
