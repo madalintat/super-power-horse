@@ -79,7 +79,10 @@ svg.work path { stroke: var(--color-pen); }
 .shelf { display: none; flex-direction: column; min-height: 0; flex: 0 1 auto; }
 .card[data-view="models"] .shelf { display: flex; }
 .card[data-view="models"] .sheet, .card[data-view="models"] .ask { display: none; }
-.shelf-head { display: flex; align-items: baseline; justify-content: space-between; padding: var(--s5) var(--s4) var(--s2); }
+.shelf-head { display: flex; align-items: baseline; gap: var(--s3); padding: var(--s5) var(--s4) var(--s2); }
+.shelf-head #more { margin-left: auto; }
+.back::before { content: "\2039\00a0"; }
+.card[data-view="models"] #models { display: none; }
 .shelf-title { margin: 0; font-size: 18px; font-weight: 600; text-wrap: balance; }
 .find { display: none; padding: 0 var(--s4) var(--s2); }
 .card[data-shelf="more"] .find { display: block; }

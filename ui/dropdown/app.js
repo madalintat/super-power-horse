@@ -232,14 +232,8 @@ const shelf = setupModels({
     if (ev.kind !== 'Done') setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
   },
 });
-$('#models').addEventListener('click', () => {
-  if (card.dataset.view === 'models') {
-    shelf.hide();
-    input.focus();
-  } else {
-    shelf.show();
-  }
-});
+$('#models').addEventListener('click', () => shelf.show());
+shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
   if (drawing.active) return drawing.stop();
@@ -250,7 +244,7 @@ $('#stop').addEventListener('click', () => {
 });
 
 /* closing: Esc, or a click anywhere outside the card */
-addEventListener('keydown', e => { if (e.key === 'Escape') invoke('hide_panel'); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !shelf.back()) invoke('hide_panel'); });
 addEventListener('mousedown', e => { if (!card.contains(e.target)) invoke('hide_panel'); });
 addEventListener('focus', () => input.focus());
 

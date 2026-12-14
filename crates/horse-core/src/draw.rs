@@ -123,6 +123,8 @@ pub fn stage_words(stage: &str) -> Option<&'static str> {
         "preparing" | "conditioning" => "Reading the description",
         "vae_decode" | "encoding" | "upscaling" => "Finishing",
         "queued" | "waiting" => "Waiting for the card",
+        // ours, not the engine's: said when a picture is tried again smaller
+        "smaller" => "The card is full, drawing it smaller",
         _ => return None,
     })
 }
@@ -269,6 +271,20 @@ impl Client {
 /// Draws one picture: `(width, height, steps)`. Tells `on` each change of
 /// state (never the same one twice), polling every `every`; cancels the job
 /// when `stop` is set. The PNG comes back.
+/// The card ran out of room mid-picture (it shares the card with other programs);
+/// a smaller picture usually fits.
+pub fn card_too_full(err: &str) -> bool {
+    let e = err.to_lowercase();
+    [
+        "compute failed",
+        "out of memory",
+        "outofdevicememory",
+        "failed to allocate",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
+}
+
 pub fn picture(
     c: &Client,
     prompt: &str,
@@ -778,6 +794,19 @@ mod tests {
         assert!(!run.join("draw.key").exists());
         assert!(alive.exists());
         assert!(run.join("models.ini").exists());
+    }
+
+    #[test]
+    fn a_full_card_is_told_apart_from_other_failures() {
+        for e in [
+            "The picture could not be drawn: line 59, column 14: diffusion compute failed",
+            "The picture could not be drawn: out of memory",
+            "The picture could not be drawn: ErrorOutOfDeviceMemory",
+        ] {
+            assert!(card_too_full(e), "{e}");
+        }
+        assert!(!card_too_full("The picture came back empty."));
+        assert!(!card_too_full("Stopped."));
     }
 
     #[test]

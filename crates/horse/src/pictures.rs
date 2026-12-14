@@ -12,6 +12,8 @@ use std::time::Duration;
 
 /// A picture this size in this many steps: 768 x 768 in 8 steps is about 40 s on a 4 GB card.
 const SIZE: (u32, u32, u32) = (768, 768, 8);
+/// Tried once when the card is too full for SIZE.
+const SMALLER: (u32, u32, u32) = (512, 512, 8);
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Serialize, Clone, Debug)]
@@ -122,30 +124,37 @@ fn draw_one(
     }
     free_card();
     let client = server.as_ref().unwrap().client.clone();
-    let png = draw::picture(
-        &client,
-        prompt,
-        SIZE,
-        &mut |j| match j {
-            draw::Job::Waiting(stage) => {
-                if let Some(w) = draw::stage_words(&stage) {
-                    on(waiting(w))
-                }
+    let mut follow = |j: draw::Job| match j {
+        draw::Job::Waiting(stage) => {
+            if let Some(w) = draw::stage_words(&stage) {
+                on(waiting(w))
             }
-            draw::Job::Step {
-                done,
-                total,
-                preview,
-            } => on(Piece::Step {
-                done,
-                total,
-                preview,
-            }),
-            _ => {}
-        },
-        stop,
-        Duration::from_millis(400),
-    )?;
+        }
+        draw::Job::Step {
+            done,
+            total,
+            preview,
+        } => on(Piece::Step {
+            done,
+            total,
+            preview,
+        }),
+        _ => {}
+    };
+    let every = Duration::from_millis(400);
+    let png = match draw::picture(&client, prompt, SIZE, &mut follow, stop, every) {
+        Err(e) if draw::card_too_full(&e) => {
+            follow(draw::Job::Waiting("smaller".into()));
+            draw::picture(&client, prompt, SMALLER, &mut follow, stop, every).map_err(|e| {
+                if draw::card_too_full(&e) {
+                    "The graphics card is too full to draw right now. Close a program that uses it and try again.".to_string()
+                } else {
+                    e
+                }
+            })?
+        }
+        r => r?,
+    };
     let dir = pictures_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let path = draw::save_picture(&dir, prompt, &draw::now_stamp(), &png)

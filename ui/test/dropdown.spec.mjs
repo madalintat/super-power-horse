@@ -525,3 +525,43 @@ test('a question waiting for the engine is dropped when a picture is asked for i
   assert.equal((await calls(page, 'ask')).length, 0, 'the old question is not sent over the drawing');
   assert.equal(await page.locator('.asked').innerText(), 'a red fox asleep in the snow');
 });
+
+/* never a dead end: every view has a plain way back, and Esc steps back before it closes */
+test('Models has a Back at the top that returns to the box', async () => {
+  const page = await open({ ...READY, replies: SHELF });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.waitForSelector('.shelf .row');
+  assert.ok(await page.locator('#back').isVisible(), 'a Back at the top');
+  assert.ok(!(await page.locator('button#models').isVisible()), 'no second, confusing way');
+  await page.click('#back');
+  assert.ok(await page.locator('#q').isVisible(), 'the box is back');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q');
+  assert.ok(await page.locator('button#models').isVisible());
+});
+
+test('Back from Get more returns to Your models, then to the box', async () => {
+  const page = await open({ ...READY, replies: SHELF });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.click('button#more');
+  assert.equal(await page.locator('.shelf-title').innerText(), 'Get more');
+  await page.click('#back');
+  assert.equal(await page.locator('.shelf-title').innerText(), 'Models');
+  await page.click('#back');
+  assert.ok(await page.locator('#q').isVisible());
+});
+
+test('Esc steps back one view at a time and closes only from the box', async () => {
+  const page = await open({ ...READY, replies: SHELF });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.click('button#more');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.shelf-title').innerText(), 'Models');
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('#q').isVisible());
+  assert.equal((await calls(page, 'hide_panel')).length, 0, 'not closed while stepping back');
+  await page.keyboard.press('Escape');
+  assert.equal((await calls(page, 'hide_panel')).length, 1);
+});

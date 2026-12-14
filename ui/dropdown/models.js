@@ -193,10 +193,20 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
   });
   $('.find').addEventListener('submit', e => { e.preventDefault(); search(find.value.trim() || null); });
 
-  return {
-    show() { card.dataset.view = 'models'; $('#models').textContent = 'Ask'; mode = 'mine'; refresh(); },
-    hide() { card.dataset.view = 'ask'; $('#models').textContent = 'Models'; },
+  const api = {
+    show() { card.dataset.view = 'models'; mode = 'mine'; refresh(); },
+    hide() { card.dataset.view = 'ask'; },
+    /* one step back: Get more to Your models, Your models to the box; false at the box */
+    back() {
+      if (card.dataset.view !== 'models') return false;
+      if (mode === 'more') { mode = 'mine'; draw(); return true; }
+      api.hide();
+      api.onBack?.();
+      return true;
+    },
     refresh() { if (card.dataset.view === 'models') refresh(); },
     get(repo) { mode = 'more'; card.dataset.view = 'models'; getModel(repo); },
   };
+  $('#back').addEventListener('click', () => api.back());
+  return api;
 }
