@@ -17,7 +17,7 @@ exec dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log";
   sway -c "$0/sway.conf" > "$0/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
   export WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland
-  fail() { echo "FAIL: $1" >&2; cp "$0"/*.log "$2"/ 2>/dev/null; exit 1; }
+  fail() { echo "FAIL: $1"; grep -v "^\[" "$0/horse.log" | tail -5; exit 1; }
   WAYLAND_DEBUG=1 "$1" > "$0/horse.log" 2>&1 &
   sleep 4
   "$1" toggle; sleep 2
