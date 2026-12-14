@@ -1,6 +1,7 @@
 //! `horse`: every kind of AI on this computer, from the bar or the command line.
 mod app;
 mod cmd;
+mod listening;
 mod panel;
 mod pictures;
 mod shelf;

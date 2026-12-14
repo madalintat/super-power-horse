@@ -76,6 +76,13 @@ async function poll() {
     invoke('selftest_step', { step: `models ${ids}` });
     setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
   }
+  // HORSE_SELFTEST=listen:<file>: write a real recording down, report, quit
+  if (selftest?.startsWith('listen:')) {
+    const file = selftest.slice(7);
+    selftest = 'listening';
+    pickMode('listen');
+    hear(file);
+  }
   if (selftest?.startsWith('draw:')) {
     const prompt = selftest.slice(5);
     selftest = 'drawing';
@@ -97,7 +104,9 @@ async function poll() {
     pending = selftest.slice(4);
     selftest = 'asked';
   }
-  if (pending) {
+  if (waitingFile && status.kind === 'Ready') {
+    hear(waitingFile);
+  } else if (pending) {
     const q = pending;
     pending = null;
     send(q);
@@ -160,7 +169,7 @@ function finish(me, error) {
 
 /* Ask or Draw: what Enter does with the words */
 let mode = 'ask';
-const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture' };
+const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture', listen: 'Drop a recording, or paste its path' };
 document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('click', () => {
   mode = b.dataset.mode;
   document.querySelectorAll('.pick[data-mode]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
@@ -181,6 +190,10 @@ $('.ask').addEventListener('submit', e => {
   e.preventDefault();
   const q = input.value.trim();
   if (!q || card.dataset.state === 'asking' || drawing.active) return;
+  if (mode === 'listen') {
+    input.value = '';
+    return hear(q);
+  }
   if (mode === 'draw') {
     input.value = '';
     pending = null;  // the newer request wins; never answer over a drawing
@@ -199,6 +212,64 @@ $('.ask').addEventListener('submit', e => {
     return;
   }
   send(q);
+});
+
+/* Listen: a recording's words written down; they stay plain text */
+let hearing = null;          // the recording being written down
+let waitingFile = null;      // a recording given before the engine was ready
+function hear(path) {
+  if (status.kind !== 'Ready') {
+    waitingFile = path;
+    asked.textContent = path.split('/').pop();
+    answer.textContent = '';
+    show('waiting');
+    return foot('Getting ready', 'Your recording goes in as soon as it is');
+  }
+  waitingFile = null;
+  const me = { done: false };
+  hearing = me;
+  pending = null;
+  drawing.clear();
+  shelf.hide();
+  clearTrace();
+  asked.textContent = path.split('/').pop().replace(/['"]$/, '');
+  answer.textContent = '';
+  show('asking');
+  busy('listen', true);
+  foot('Listening', 'Getting the speech model ready');
+  const end = (text, error) => {
+    if (me.done || me !== hearing) return;
+    me.done = true;
+    if (selftest === 'listening') {
+      invoke('selftest_step', { step: error ? `Failed ${error}` : `Done ${text}` });
+      setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
+    }
+    hearing = null;
+    busy('listen', false);
+    show('answered');
+    if (error) return foot('Not written down', error);
+    answer.textContent = text || '';
+    foot('Written down', text ? asked.textContent : 'No speech was heard in it.');
+  };
+  const on = new Channel();
+  on.onmessage = p => {
+    if (p.kind === 'Piece') {
+      if (selftest === 'listening') invoke('selftest_step', { step: `piece ${p.done} of ${p.total}` });
+      return me === hearing && foot('Listening', `Piece ${p.done} of ${p.total}`);
+    }
+    end(p.text, p.kind === 'Failed' ? p.text : null);
+  };
+  invoke('listen_file', { path, on }).catch(e => end(null, String(e)));
+}
+function pickMode(m) {
+  document.querySelector(`.pick[data-mode="${m}"]`)?.click();
+}
+// a file dropped anywhere on the panel
+window.__TAURI__.event?.listen('tauri://drag-drop', e => {
+  const path = e.payload?.paths?.[0];
+  if (!path || card.dataset.state === 'asking' || drawing.active) return;
+  pickMode('listen');
+  hear(path);
 });
 
 // a fresh conversation: also the way out of one grown too long for the model
@@ -237,6 +308,7 @@ shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
   if (drawing.active) return drawing.stop();
+  if (hearing) return invoke('stop_listen');
   if (!current) return;
   current.stopped = true;
   invoke('stop');

@@ -4,8 +4,8 @@ use crate::{panel, start};
 use horse_core::ask::{self, Asking, Piece};
 use horse_core::{config, engines};
 use serde::Serialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::ipc::Channel;
@@ -28,6 +28,14 @@ struct Link {
     key: String,
 }
 
+impl Shared {
+    /// The local address's port and key, for calls the app makes to it.
+    pub(crate) fn link(&self) -> (u16, String) {
+        let l = self.link.lock().unwrap();
+        (l.port, l.key.clone())
+    }
+}
+
 pub(crate) struct Shared {
     status: Mutex<Status>,
     link: Mutex<Link>,
@@ -39,6 +47,8 @@ pub(crate) struct Shared {
     pub(crate) shelf: crate::shelf::Shelf,
     /// The drawing thread, and the stop flag of the picture being drawn.
     pub(crate) drawer: Mutex<Option<mpsc::Sender<crate::pictures::Msg>>>,
+    /// The stop flag of the recording being written down.
+    pub(crate) listening: Mutex<Option<Arc<AtomicBool>>>,
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
@@ -344,6 +354,7 @@ pub fn run(open: bool) {
             shelf: Default::default(),
             drawer: Mutex::new(None),
             drawing: Mutex::new(None),
+            listening: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -364,6 +375,8 @@ pub fn run(open: bool) {
             crate::pictures::stop_draw,
             crate::pictures::open_picture,
             crate::panel::panel_place,
+            crate::listening::listen_file,
+            crate::listening::stop_listen,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

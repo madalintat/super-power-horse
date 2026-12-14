@@ -34,7 +34,8 @@ async function open(script) {
     window.__ch = {};
     let n = 0;
     class Channel { constructor() { this.onmessage = () => {}; } }
-    window.__TAURI__ = { core: { Channel, invoke: async (cmd, args) => {
+    window.__TAURI__ = { event: { listen: async (name, cb) => { window.__events = { ...window.__events, [name]: cb }; return () => {}; } },
+      core: { Channel, invoke: async (cmd, args) => {
       window.__calls.push([cmd, args]);
       if (cmd === 'status') return window.__status ?? s.status[Math.min(n++, s.status.length - 1)];
       if (cmd === 'ask') {
@@ -64,7 +65,7 @@ test('rest state shows one box and Ready', async () => {
   assert.equal(await page.locator('input#q').count(), 1);
   assert.equal(await page.locator('#q').getAttribute('placeholder'), 'What do you want?');
   assert.equal(await page.locator('.pick[aria-pressed="true"]').innerText(), 'Ask');
-  assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), ['Listen', 'Speak']);
+  assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), ['Speak']);
   await page.screenshot({ path: `${SHOTS}/dropdown-rest.png` });
 });
 
@@ -564,4 +565,77 @@ test('Esc steps back one view at a time and closes only from the box', async () 
   assert.equal((await calls(page, 'hide_panel')).length, 0, 'not closed while stepping back');
   await page.keyboard.press('Escape');
   assert.equal((await calls(page, 'hide_panel')).length, 1);
+});
+
+/* Listen: a recording dropped on the panel, or its path pasted in the box, written down */
+async function listening(path = '/home/u/Videos/my talk.mp4') {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Listen")');
+  await page.fill('#q', path);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'));
+  return page;
+}
+
+test('Listen writes down a recording whose path is pasted, piece by piece', async () => {
+  const page = await open(READY);
+  await page.click('.pick:text("Listen")');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Drop a recording, or paste its path');
+  await page.close();
+  const p = await listening();
+  assert.equal((await calls(p, 'listen_file'))[0][1].path, '/home/u/Videos/my talk.mp4');
+  assert.equal(await p.locator('.asked').innerText(), 'my talk.mp4');
+  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse work');
+  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Piece', done: 2, total: 3 }));
+  assert.equal(await p.locator('.foot .state').innerText(), 'Listening');
+  assert.equal(await p.locator('.foot .detail').innerText(), 'Piece 2 of 3');
+  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Done', text: 'Hello <b>there</b>. **Not bold.**' }));
+  await p.waitForSelector('.foot .state:text("Written down")');
+  assert.equal(await p.locator('.answer').innerText(), 'Hello <b>there</b>. **Not bold.**', 'the words stay plain text');
+  assert.equal(await p.locator('.answer b').count(), 0);
+  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse rest');
+  assert.ok(await p.locator('#fresh').isVisible(), 'New is the way back');
+  await p.screenshot({ path: `${SHOTS}/dropdown-listened.png` });
+});
+
+test('a file dropped on the panel is written down', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.['tauri://drag-drop']);
+  await page.evaluate(() => window.__events['tauri://drag-drop']({ payload: { paths: ['/home/u/a.ogg'] } }));
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'));
+  assert.equal((await calls(page, 'listen_file'))[0][1].path, '/home/u/a.ogg');
+  assert.equal(await page.locator('.pick:text("Listen")').getAttribute('aria-pressed'), 'true');
+});
+
+test('Stop while listening asks the app to stop', async () => {
+  const p = await listening();
+  await p.click('#stop');
+  assert.equal((await calls(p, 'stop_listen')).length, 1);
+  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await p.waitForSelector('.foot .state:text("Not written down")');
+  assert.equal(await p.locator('.foot .detail').innerText(), 'Stopped.');
+});
+
+test('a path that is not a file says so plainly', async () => {
+  const page = await open({ ...READY, replies: { listen_file: { error: 'There is no file at /nope.mp3.' } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Listen")');
+  await page.fill('#q', '/nope.mp3');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Not written down")');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'There is no file at /nope.mp3.');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+});
+
+test('a recording given while the engine starts waits for it', async () => {
+  const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
+  await page.click('.pick:text("Listen")');
+  await page.fill('#q', '/home/u/a.ogg');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Getting ready")');
+  assert.equal((await calls(page, 'listen_file')).length, 0);
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'), null, { timeout: 5000 });
 });
