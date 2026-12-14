@@ -30,6 +30,9 @@ pub struct Routes {
     pub ids: Vec<String>,
     pub upstream: u16,
     pub upstream_key: String,
+    /// llama-tts, and where its voice lives; no tts means no speech here.
+    pub tts: std::path::PathBuf,
+    pub models_dir: std::path::PathBuf,
 }
 
 pub fn new_key() -> String {
@@ -277,6 +280,46 @@ impl Gateway {
         }
     }
 
+    /// Words to a WAV with the voice, on the processor.
+    /// shortcut: one voice, always WAV, whatever `voice` and `response_format` ask;
+    /// map them once there is more than one voice or an encoder.
+    fn speech(&self, mut req: Request) {
+        let v = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(error(400, msg));
+                return;
+            }
+        };
+        let Some(text) = v["input"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+            let _ = req.respond(error(400, "Give the words to say in \"input\"."));
+            return;
+        };
+        let (tts, models_dir) = {
+            let r = self.routes.read().unwrap();
+            (r.tts.clone(), r.models_dir.clone())
+        };
+        if tts.as_os_str().is_empty() {
+            let _ = req.respond(error(
+                503,
+                "Speech is not ready yet. Try again in a moment.",
+            ));
+            return;
+        }
+        // fetched on first use, like the panel's Speak
+        let made = crate::speak::ensure_voice(&models_dir, &mut |_, _| {}).and_then(|voice| {
+            let scratch = crate::listen::Scratch::new()?;
+            let wav = scratch.path().join("speech.wav");
+            crate::speak::synthesize(&tts, &voice, text, &wav)?;
+            std::fs::read(&wav).map_err(|e| e.to_string())
+        });
+        let _ = match made {
+            Ok(wav) => req
+                .respond(Response::from_data(wav).with_header(header("Content-Type", "audio/wav"))),
+            Err(msg) => req.respond(error(500, &msg)),
+        };
+    }
+
     /// Sends a request to the engine with the engine's own key.
     fn send(&self, path: &str, ctype: &str, body: &[u8]) -> Result<ureq::Response, String> {
         let (upstream, upstream_key) = {
@@ -384,6 +427,7 @@ impl Gateway {
             (Method::Post, "/v1/chat/completions") => self.chat(req),
             (Method::Post, "/v1/audio/transcriptions") => self.transcribe(req),
             (Method::Post, "/v1/messages") => self.messages(req),
+            (Method::Post, "/v1/audio/speech") => self.speech(req),
             _ => {
                 let _ = req.respond(error(404, "Nothing lives at this path."));
             }
@@ -538,6 +582,7 @@ mod tests {
                 ],
                 upstream,
                 upstream_key: "engine-secret".into(),
+                ..Default::default()
             })),
         };
         let run = g.clone();
@@ -920,6 +965,43 @@ mod tests {
         ];
         let at: Vec<usize> = order.iter().map(|o| seen.find(o).expect(o)).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{seen}");
+    }
+
+    #[test]
+    fn speech_comes_back_as_a_wav_made_by_the_voice() {
+        use std::os::unix::fs::PermissionsExt;
+        let (g, _) = start_pair();
+        let d = tempfile::tempdir().unwrap();
+        let voices = d.path().join("voices/Kokoro-82M-GGUF");
+        std::fs::create_dir_all(&voices).unwrap();
+        for (name, size, _) in crate::speak::VOICE_FILES {
+            std::fs::File::create(voices.join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        let tts = d.path().join("llama-tts");
+        std::fs::write(
+            &tts,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tts, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = format!("http://127.0.0.1:{}/v1/audio/speech", g.port);
+        let speech = |body: &str| send(ureq::post(&url), Some(&g.key), Some(body));
+        assert_eq!(speech(r#"{"model":"speak","input":"Hi"}"#).status, 503);
+        {
+            let mut r = g.routes.write().unwrap();
+            r.tts = tts;
+            r.models_dir = d.path().to_path_buf();
+        }
+        let res = ureq::post(&url)
+            .set("Authorization", &format!("Bearer {}", g.key))
+            .send_string(r#"{"model":"tts-1","input":"Good morning","voice":"alloy"}"#)
+            .unwrap();
+        assert_eq!(res.content_type(), "audio/wav");
+        assert_eq!(res.into_string().unwrap(), "RIFFGood morning");
+        assert_eq!(speech(r#"{"model":"speak"}"#).status, 400);
     }
 
     #[test]

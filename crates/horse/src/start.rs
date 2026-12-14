@@ -77,6 +77,8 @@ pub fn bring_up(
         ids: list.iter().map(|m| m.id.clone()).collect(),
         upstream: engine.port,
         upstream_key: engine.key.clone(),
+        tts: bin.with_file_name("llama-tts"),
+        models_dir: cfg.models_dir.clone(),
     };
     Ok((engine, list))
 }
