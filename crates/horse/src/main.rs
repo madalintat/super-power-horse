@@ -109,6 +109,7 @@ fn main() -> ExitCode {
         match c {
             Cmd::App => app::run(false),
             Cmd::Toggle => app::run(true),
+            Cmd::Quit => app::quit_running(),
             Cmd::Help => println!("{}", cmd::USAGE),
             Cmd::Machine => show_machine(),
             Cmd::Models => show_models(&config::load_or_create()?),

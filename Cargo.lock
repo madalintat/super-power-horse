@@ -1613,6 +1613,7 @@ dependencies = [
  "gtk",
  "gtk-layer-shell",
  "horse-core",
+ "libc",
  "serde",
  "serde_json",
  "tauri",

@@ -4,6 +4,7 @@
 pub enum Cmd {
     App,
     Toggle,
+    Quit,
     Machine,
     Models,
     Key,
@@ -15,6 +16,7 @@ pub const USAGE: &str = "Usage: horse [command]
 
   (none)    start Super Power Horse in the bar
   toggle    open or close the panel
+  quit      stop Super Power Horse and its engine
   machine   what this computer has
   models    the models here and their names
   key       the key other apps need
@@ -24,6 +26,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
     match args.get(1).map(String::as_str) {
         None => Ok(Cmd::App),
         Some("toggle") => Ok(Cmd::Toggle),
+        Some("quit") => Ok(Cmd::Quit),
         Some("machine") => Ok(Cmd::Machine),
         Some("models") => Ok(Cmd::Models),
         Some("key") => Ok(Cmd::Key),
@@ -52,6 +55,7 @@ mod tests {
     fn toggle_and_the_slice_1_commands() {
         assert_eq!(parse(&args(&["toggle"])), Ok(Cmd::Toggle));
         assert_eq!(parse(&args(&["serve"])), Ok(Cmd::Serve));
+        assert_eq!(parse(&args(&["quit"])), Ok(Cmd::Quit));
         assert_eq!(parse(&args(&["--help"])), Ok(Cmd::Help));
     }
     #[test]

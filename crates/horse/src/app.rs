@@ -173,15 +173,34 @@ fn engine_thread(app: AppHandle, quit: mpsc::Receiver<()>, done: mpsc::Sender<()
 }
 
 /// Gallops the tray horse while the engine starts or an answer is written.
+fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join(name))
+}
+
+/// `horse quit`: asks the running app to stop, the same way logging out does.
+pub fn quit_running() {
+    let pid = runtime_file("super-power-horse.pid")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|exe| exe.file_name().is_some_and(|n| n == "horse"))
+        });
+    match pid {
+        Some(pid) => {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            println!("Stopping Super Power Horse.");
+        }
+        None => println!("Super Power Horse is not running."),
+    }
+}
+
 /// The horse's state for the desktop's own bar (the Omarchy widget watches it):
 /// `work`, `rest`, or `off` after Quit.
 /// shortcut: a killed app leaves `rest` behind; a pid check would catch that.
 fn say_state(state: &str) {
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        let _ = std::fs::write(
-            std::path::Path::new(&dir).join("super-power-horse.state"),
-            state,
-        );
+    if let Some(p) = runtime_file("super-power-horse.state") {
+        let _ = std::fs::write(p, state);
     }
 }
 
@@ -229,6 +248,9 @@ fn quit(app: &AppHandle) {
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
     say_state("off");
+    if let Some(p) = runtime_file("super-power-horse.pid") {
+        let _ = std::fs::remove_file(p);
+    }
     app.exit(0);
 }
 
@@ -262,29 +284,42 @@ pub fn run(open: bool) {
         .setup(move |app| {
             let handle = app.handle().clone();
             panel::install(&app.get_webview_window("panel").expect("panel window"))?;
-            let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            TrayIconBuilder::with_id("horse")
-                .icon(Image::from_bytes(STILL)?)
-                .tooltip("Super Power Horse")
-                .menu(&Menu::with_items(app, &[&open_item, &quit_item])?)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, e| match e.id.as_ref() {
-                    "open" => panel::set_open(true),
-                    "quit" => quit(app),
-                    _ => {}
-                })
-                .on_tray_icon_event(|_, e| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = e
-                    {
-                        panel::toggle();
-                    }
-                })
-                .build(app)?;
+            if let Some(p) = runtime_file("super-power-horse.pid") {
+                let _ = std::fs::write(p, std::process::id().to_string());
+            }
+            // logout or `horse quit` (SIGTERM, SIGHUP) quits like the menu does
+            let h = handle.clone();
+            let _ = ctrlc::set_handler(move || {
+                let h2 = h.clone();
+                let _ = h.run_on_main_thread(move || quit(&h2));
+            });
+            // on Omarchy the bar widget is the horse; a tray icon would be a second one
+            let widget = dirs_config().join("omarchy/plugins/superpowerhorse.horse");
+            if !widget.exists() {
+                let open_item = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                TrayIconBuilder::with_id("horse")
+                    .icon(Image::from_bytes(STILL)?)
+                    .tooltip("Super Power Horse")
+                    .menu(&Menu::with_items(app, &[&open_item, &quit_item])?)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, e| match e.id.as_ref() {
+                        "open" => panel::set_open(true),
+                        "quit" => quit(app),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|_, e| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = e
+                        {
+                            panel::toggle();
+                        }
+                    })
+                    .build(app)?;
+            }
             engine_thread(handle.clone(), quit_rx, done_tx);
             tray_thread(handle);
             if open {
@@ -294,4 +329,12 @@ pub fn run(open: bool) {
         })
         .run(tauri::generate_context!())
         .expect("Super Power Horse could not start");
+}
+
+fn dirs_config() -> std::path::PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(Into::into)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        })
 }
