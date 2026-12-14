@@ -37,6 +37,9 @@ pub(crate) struct Shared {
     pub(crate) engine: Mutex<Option<mpsc::Sender<Msg>>>,
     done: Mutex<Option<mpsc::Receiver<()>>>,
     pub(crate) shelf: crate::shelf::Shelf,
+    /// The drawing thread, and the stop flag of the picture being drawn.
+    pub(crate) drawer: Mutex<Option<mpsc::Sender<crate::pictures::Msg>>>,
+    pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 pub(crate) enum Msg {
@@ -302,6 +305,9 @@ pub(crate) fn quit(app: &AppHandle) {
         let _ = tx.send(Msg::Quit);
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
+    if let Some(tx) = shared.drawer.lock().unwrap().take() {
+        let _ = tx.send(crate::pictures::Msg::Quit);
+    }
     say_state("off");
     if let Some(p) = runtime_file("super-power-horse.pid") {
         let _ = std::fs::remove_file(p);
@@ -330,6 +336,8 @@ pub fn run(open: bool) {
             engine: Mutex::new(Some(quit_tx)),
             done: Mutex::new(Some(done_rx)),
             shelf: Default::default(),
+            drawer: Mutex::new(None),
+            drawing: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -346,10 +354,24 @@ pub fn run(open: bool) {
             crate::shelf::plan,
             crate::shelf::download,
             crate::shelf::stop_download,
+            crate::pictures::draw,
+            crate::pictures::stop_draw,
+            crate::pictures::open_picture,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             panel::install(&app.get_webview_window("panel").expect("panel window"))?;
+            // one picture at a time, with the card cleared of talk models first
+            let h = handle.clone();
+            *app.state::<Shared>().drawer.lock().unwrap() =
+                Some(crate::pictures::thread(move || {
+                    let (port, key) = h.state::<Shared>().shelf.engine();
+                    for m in horse_core::live::list(port, &key).unwrap_or_default() {
+                        if m.state != horse_core::live::State::Unloaded {
+                            let _ = horse_core::live::unload(port, &key, &m.id);
+                        }
+                    }
+                }));
             if let Some(p) = runtime_file("super-power-horse.pid") {
                 let _ = std::fs::write(p, std::process::id().to_string());
             }

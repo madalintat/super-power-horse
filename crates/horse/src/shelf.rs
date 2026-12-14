@@ -47,7 +47,7 @@ impl Shelf {
     pub fn resolve(&self, role: &str) -> Result<String, String> {
         self.routes().read().unwrap().resolve(Some(role))
     }
-    fn engine(&self) -> (u16, String) {
+    pub(crate) fn engine(&self) -> (u16, String) {
         let r = self.routes();
         let r = r.read().unwrap();
         (r.upstream, r.upstream_key.clone())

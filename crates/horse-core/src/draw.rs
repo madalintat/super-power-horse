@@ -116,6 +116,33 @@ pub fn parse_job(v: &serde_json::Value) -> Job {
     }
 }
 
+/// What the drawing engine is doing, in plain words; None for a stage we do not know.
+pub fn stage_words(stage: &str) -> Option<&'static str> {
+    Some(match stage {
+        "loading" => "Loading the drawing model",
+        "preparing" | "conditioning" => "Reading the description",
+        "vae_decode" | "encoding" | "upscaling" => "Finishing",
+        "queued" | "waiting" => "Waiting for the card",
+        _ => return None,
+    })
+}
+
+/// Local time as `2026-12-14 15-30-02`, for picture names.
+pub fn now_stamp() -> String {
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!(
+        "{}-{:02}-{:02} {:02}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
 /// `<dir>/<now> <first six words>.png`, numbered when that name is taken.
 /// Only letters and digits from the description reach the name.
 pub fn picture_path(dir: &Path, prompt: &str, now: &str) -> PathBuf {
@@ -524,6 +551,16 @@ mod tests {
         assert_eq!(err, "Stopped.");
         seen.recv().unwrap();
         assert_eq!(seen.recv().unwrap().1, "/sdcpp/v1/jobs/j/cancel");
+    }
+
+    #[test]
+    fn each_stage_in_plain_words() {
+        assert_eq!(stage_words("loading"), Some("Loading the drawing model"));
+        assert_eq!(stage_words("conditioning"), Some("Reading the description"));
+        assert_eq!(stage_words("vae_decode"), Some("Finishing"));
+        assert_eq!(stage_words("waiting"), Some("Waiting for the card"));
+        // a stage we do not know keeps what was said before
+        assert_eq!(stage_words("something_new"), None);
     }
 
     #[test]

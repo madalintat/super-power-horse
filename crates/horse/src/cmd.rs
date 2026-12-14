@@ -9,6 +9,8 @@ pub enum Cmd {
     Models,
     Key,
     Serve,
+    /// Draw a picture from this description.
+    Draw(String),
     Help,
 }
 
@@ -20,7 +22,8 @@ pub const USAGE: &str = "Usage: horse [command]
   machine   what this computer has
   models    the models here and their names
   key       the key other apps need
-  serve     run the models without the app, until Ctrl-C";
+  serve     run the models without the app, until Ctrl-C
+  draw ...  draw a picture of what you describe, into Pictures";
 
 pub fn parse(args: &[String]) -> Result<Cmd, String> {
     match args.get(1).map(String::as_str) {
@@ -31,6 +34,10 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         Some("models") => Ok(Cmd::Models),
         Some("key") => Ok(Cmd::Key),
         Some("serve") => Ok(Cmd::Serve),
+        Some("draw") => match args[2..].join(" ").trim() {
+            "" => Err("Say what to draw: horse draw a red fox asleep in the snow".into()),
+            d => Ok(Cmd::Draw(d.to_string())),
+        },
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
         Some(other) => Err(format!("horse has no command \"{other}\".\n\n{USAGE}")),
     }
@@ -57,6 +64,13 @@ mod tests {
         assert_eq!(parse(&args(&["serve"])), Ok(Cmd::Serve));
         assert_eq!(parse(&args(&["quit"])), Ok(Cmd::Quit));
         assert_eq!(parse(&args(&["--help"])), Ok(Cmd::Help));
+        assert_eq!(
+            parse(&args(&["draw", "a", "red fox", "in snow"])),
+            Ok(Cmd::Draw("a red fox in snow".into()))
+        );
+        assert!(parse(&args(&["draw"]))
+            .unwrap_err()
+            .contains("what to draw"));
     }
     #[test]
     fn a_typo_is_an_error_that_lists_the_commands() {

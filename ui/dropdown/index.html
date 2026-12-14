@@ -13,13 +13,16 @@
     <canvas id="trace" aria-hidden="true"></canvas>
     <p class="asked"></p>
     <p class="answer"></p>
+    <figure class="drawing" hidden>
+      <canvas id="hatch" aria-hidden="true"></canvas>
+    </figure>
   </section>
   <form class="ask" autocomplete="off">
     <label class="hidden" for="q">Your question</label>
     <input id="q" type="text" placeholder="What do you want?" spellcheck="false">
     <div class="picks" role="group" aria-label="What to do with it">
-      <button class="pick" type="button" aria-pressed="true">Ask</button>
-      <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Draw</button>
+      <button class="pick" type="button" aria-pressed="true" data-mode="ask">Ask</button>
+      <button class="pick" type="button" aria-pressed="false" data-mode="draw">Draw</button>
       <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Listen</button>
       <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Speak</button>
     </div>
@@ -38,6 +41,8 @@
   <footer class="foot">
     <svg class="horse rest" aria-hidden="true"><path/></svg>
     <p class="status"><span class="state">Getting ready</span><span class="detail"></span></p>
+    <button id="open" class="plain" type="button">Open</button>
+    <button id="again" class="plain" type="button">Again</button>
     <button id="fresh" class="plain" type="button">New</button>
     <button id="models" class="plain" type="button">Models</button>
     <button id="stop" class="stop" type="button">Stop</button>

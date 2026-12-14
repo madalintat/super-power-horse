@@ -112,3 +112,15 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .card[data-state="asking"] #models { display: none; }
 #fresh { display: none; }
 .card[data-state="answered"][data-view="ask"] #fresh { display: inline-block; }
+/* Draw: the hatching while it draws, then the picture */
+.card[data-state="drawing"] .stop { display: inline-block; }
+.card[data-state="drawn"][data-view="ask"] #fresh { display: inline-block; }
+.card[data-state="drawing"] .sheet, .card[data-state="drawn"] .sheet { display: block; }
+#open, #again { display: none; }
+.card[data-state="drawn"][data-drawn="yes"] #open { display: inline-block; }
+.card[data-state="drawn"] #again { display: inline-block; }
+.card[data-state="drawing"] #models, .card[data-state="drawn"] #models { display: none; }
+.drawing { margin: var(--s3) 0 0; position: relative; aspect-ratio: 1; width: 100%; max-width: 384px; }
+.drawing[hidden], .drawing [hidden] { display: none; }
+#hatch, .drawing img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.drawing img { object-fit: cover; border-radius: var(--r-ctl); }

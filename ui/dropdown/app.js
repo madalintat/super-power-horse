@@ -2,6 +2,7 @@
 import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
 import { render } from './markdown.js';
 import { setupModels } from './models.js';
+import { setupDrawing } from './drawing.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -73,6 +74,12 @@ async function poll() {
     const ids = (await invoke('models')).map(m => m.id).join(' ');
     invoke('selftest_step', { step: `models ${ids}` });
     setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+  }
+  if (selftest?.startsWith('draw:')) {
+    const prompt = selftest.slice(5);
+    selftest = 'drawing';
+    document.querySelector('.pick[data-mode="draw"]').click();
+    drawing.start(prompt);
   }
   if (selftest?.startsWith('get:')) {
     const repo = selftest.slice(4);
@@ -150,10 +157,36 @@ function finish(me, error) {
   }
 }
 
+/* Ask or Draw: what Enter does with the words */
+let mode = 'ask';
+const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture' };
+document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('click', () => {
+  mode = b.dataset.mode;
+  document.querySelectorAll('.pick[data-mode]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  input.placeholder = PLACEHOLDER[mode];
+  input.focus();
+}));
+const drawing = setupDrawing({
+  invoke, Channel, busy, foot, show,
+  // the end-to-end check (HORSE_SELFTEST=draw:<description>): report each piece, quit when done
+  onPiece: p => {
+    if (selftest !== 'drawing') return;
+    invoke('selftest_step', { step: p.kind === 'Step' ? `step ${p.done} ${p.total} ${p.preview ? 'preview' : ''}` : `${p.kind} ${p.path || p.text || ''}` });
+    if (p.kind === 'Done' || p.kind === 'Failed') setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
+  },
+});
+
 $('.ask').addEventListener('submit', e => {
   e.preventDefault();
   const q = input.value.trim();
-  if (!q || card.dataset.state === 'asking') return;
+  if (!q || card.dataset.state === 'asking' || drawing.active) return;
+  if (mode === 'draw') {
+    input.value = '';
+    shelf.hide();
+    clearTrace();
+    return drawing.start(q);
+  }
+  drawing.clear();
   input.value = '';
   if (status.kind !== 'Ready') {
     pending = q;
@@ -168,6 +201,7 @@ $('.ask').addEventListener('submit', e => {
 
 // a fresh conversation: also the way out of one grown too long for the model
 $('#fresh').addEventListener('click', () => {
+  drawing.clear();
   messages = [];
   answer.textContent = '';
   asked.textContent = '';
@@ -206,6 +240,7 @@ $('#models').addEventListener('click', () => {
 });
 
 $('#stop').addEventListener('click', () => {
+  if (drawing.active) return drawing.stop();
   if (!current) return;
   current.stopped = true;
   invoke('stop');

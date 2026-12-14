@@ -2,6 +2,7 @@
 mod app;
 mod cmd;
 mod panel;
+mod pictures;
 mod shelf;
 mod start;
 
@@ -117,13 +118,19 @@ fn main() -> ExitCode {
             Cmd::Models => show_models(&config::load_or_create()?),
             Cmd::Key => println!("{}", config::load_or_create()?.key),
             Cmd::Serve => serve(config::load_or_create()?)?,
+            Cmd::Draw(prompt) => match pictures::draw_from_command_line(&prompt) {
+                0 => {}
+                _ => return Err(String::new()),
+            },
         }
         Ok(())
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            if !e.is_empty() {
+                eprintln!("{e}"); // empty: the command already said why
+            }
             ExitCode::FAILURE
         }
     }

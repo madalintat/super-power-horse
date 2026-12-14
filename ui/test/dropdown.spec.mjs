@@ -64,7 +64,7 @@ test('rest state shows one box and Ready', async () => {
   assert.equal(await page.locator('input#q').count(), 1);
   assert.equal(await page.locator('#q').getAttribute('placeholder'), 'What do you want?');
   assert.equal(await page.locator('.pick[aria-pressed="true"]').innerText(), 'Ask');
-  assert.equal(await page.locator('.pick:disabled').count(), 3);
+  assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), ['Listen', 'Speak']);
   await page.screenshot({ path: `${SHOTS}/dropdown-rest.png` });
 });
 
@@ -375,4 +375,103 @@ test('a restart that fails after a download says why', async () => {
   await page.waitForTimeout(600);
   await page.evaluate(() => { window.__status = { kind: 'Failed', text: 'The engine did not start.' }; });
   await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("The engine did not start.")');
+});
+
+/* Draw */
+// a real PNG made in the page: dark at the top, light at the bottom
+const PNG = page => page.evaluate(() => {
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, 0, 32);
+  g.addColorStop(0, '#000'); g.addColorStop(1, '#fff'); x.fillStyle = g; x.fillRect(0, 0, 32, 32);
+  return c.toDataURL('image/png').split(',')[1];
+});
+async function drawing(prompt = 'a red fox asleep in the snow') {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Draw")');
+  await page.fill('#q', prompt);
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.draw);
+  return page;
+}
+const inkRows = page => page.evaluate(() => {
+  // which quarters of the hatching canvas have pen on them
+  const c = document.querySelector('#hatch'); const x = c.getContext('2d');
+  return [0, 1, 2, 3].map(q => {
+    const d = x.getImageData(0, Math.floor(q * c.height / 4), c.width, Math.floor(c.height / 4)).data;
+    let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+    return n;
+  });
+});
+
+test('Draw is a choice: it says what to type', async () => {
+  const page = await open(READY);
+  const draw = page.locator('.pick:text("Draw")');
+  assert.ok(await draw.isEnabled());
+  await draw.click();
+  assert.equal(await draw.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.pick:text("Ask")').getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Describe a picture');
+  await page.click('.pick:text("Ask")');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'What do you want?');
+});
+
+test('a picture is hatched in pen, row by row, as the steps come', async () => {
+  const page = await drawing();
+  assert.deepEqual((await calls(page, 'draw'))[0][1].prompt, 'a red fox asleep in the snow');
+  assert.equal(await page.locator('.asked').innerText(), 'a red fox asleep in the snow');
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Waiting', text: 'Loading the drawing model' }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Drawing');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Loading the drawing model');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  const png = await PNG(page);
+  await page.evaluate(p => window.__ch.draw.onmessage({ kind: 'Step', done: 2, total: 8, preview: p }), png);
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'Step 2 of 8');
+  await page.waitForTimeout(200);
+  const quarter = await inkRows(page);
+  assert.ok(quarter[0] > 0, 'the top is hatched');
+  assert.equal(quarter[2] + quarter[3], 0, 'the bottom is not yet');
+  await page.screenshot({ path: `${SHOTS}/dropdown-drawing.png` });
+  await page.evaluate(p => window.__ch.draw.onmessage({ kind: 'Step', done: 8, total: 8, preview: p }), png);
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'Step 8 of 8');
+  await page.waitForTimeout(200);
+  const all = await inkRows(page);
+  assert.ok(all[0] > all[3], 'dark areas get more pen than light ones');
+});
+
+test('done: the picture, saved, with Open and Again', async () => {
+  const page = await drawing();
+  const png = await PNG(page);
+  await page.evaluate(p => window.__ch.draw.onmessage({ kind: 'Done', path: '/home/u/Pictures/Super Power Horse/fox.png', image: p }), png);
+  await page.waitForSelector('.card[data-state="drawn"]');
+  assert.match(await page.getAttribute('.drawing img', 'src'), /^data:image\/png;base64,/);
+  assert.ok(await page.locator('.drawing img').isVisible());
+  assert.equal(await page.locator('.foot .state').innerText(), 'Drawn');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Saved in Pictures');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+  await page.screenshot({ path: `${SHOTS}/dropdown-drawn.png` });
+  await page.click('#open');
+  assert.deepEqual((await calls(page, 'open_picture'))[0][1], { path: '/home/u/Pictures/Super Power Horse/fox.png' });
+  await page.click('#again');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'draw').length === 2);
+  assert.equal((await calls(page, 'draw'))[1][1].prompt, 'a red fox asleep in the snow');
+});
+
+test('a picture that fails says why, and Stop stops it', async () => {
+  const page = await drawing();
+  await page.click('#stop');
+  assert.equal((await calls(page, 'stop_draw')).length, 1);
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await page.waitForSelector('.card[data-state="drawn"]');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Not drawn');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Stopped.');
+  assert.ok(!(await page.locator('.drawing img').isVisible()));
+  assert.ok(!(await page.locator('#open').isVisible()));
+});
+
+test('a damaged preview frame is skipped, the drawing goes on', async () => {
+  const page = await drawing();
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 1, total: 8, preview: 'not a picture' }));
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 2, total: 8, preview: null }));
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'Step 2 of 8');
 });
