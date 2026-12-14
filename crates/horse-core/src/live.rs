@@ -1,0 +1,263 @@
+//! What the engine has on the card, live: each model's state from llama.cpp's
+//! router, a stream of changes with loading progress, and load / unload.
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "progress")]
+pub enum State {
+    Unloaded,
+    /// 0.0 to 1.0
+    Loading(f32),
+    Loaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Model {
+    pub id: String,
+    pub state: State,
+    /// What it takes in besides text: "image", "audio".
+    pub inputs: Vec<String>,
+    pub context: u32,
+}
+
+fn state_of(status: &serde_json::Value) -> Option<State> {
+    match status["status"].as_str().or(status["value"].as_str())? {
+        "loaded" => Some(State::Loaded),
+        "unloaded" => Some(State::Unloaded),
+        "loading" => Some(State::Loading(
+            status["progress"]["value"].as_f64().unwrap_or(0.0) as f32,
+        )),
+        _ => None,
+    }
+}
+
+pub fn parse_list(text: &str) -> Result<Vec<Model>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let data = v["data"]
+        .as_array()
+        .ok_or("The engine sent no model list.")?;
+    Ok(data
+        .iter()
+        .filter_map(|m| {
+            Some(Model {
+                id: m["id"].as_str()?.to_string(),
+                state: state_of(&m["status"]).unwrap_or(State::Unloaded),
+                inputs: m["architecture"]["input_modalities"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| i.as_str())
+                    .filter(|i| *i != "text")
+                    .map(String::from)
+                    .collect(),
+                context: m["context_length"].as_u64().unwrap_or(0) as u32,
+            })
+        })
+        .collect())
+}
+
+/// One line of `/models/sse`: which model, and its new state.
+pub fn parse_event(line: &str) -> Option<(String, State)> {
+    let v: serde_json::Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    Some((v["model"].as_str()?.to_string(), state_of(&v["data"])?))
+}
+
+fn url(port: u16, path: &str) -> String {
+    format!("http://127.0.0.1:{port}{path}")
+}
+
+pub fn list(port: u16, key: &str) -> Result<Vec<Model>, String> {
+    let r = ureq::get(&url(port, "/models"))
+        .set("Authorization", &format!("Bearer {key}"))
+        .call()
+        .map_err(|e| e.to_string())?;
+    parse_list(&r.into_string().map_err(|e| e.to_string())?)
+}
+
+fn post(port: u16, key: &str, path: &str, id: &str) -> Result<(), String> {
+    ureq::post(&url(port, path))
+        .set("Authorization", &format!("Bearer {key}"))
+        .send_json(serde_json::json!({ "model": id }))
+        .map(|_| ())
+        .map_err(|e| match e {
+            ureq::Error::Status(_, r) => {
+                let v: serde_json::Value = r.into_json().unwrap_or_default();
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap_or("The engine said no.")
+                    .to_string()
+            }
+            _ => "The engine is not running.".to_string(),
+        })
+}
+
+/// Puts the model on the card (the router unloads another if it must).
+pub fn load(port: u16, key: &str, id: &str) -> Result<(), String> {
+    post(port, key, "/models/load", id)
+}
+
+pub fn unload(port: u16, key: &str, id: &str) -> Result<(), String> {
+    post(port, key, "/models/unload", id)
+}
+
+pub struct Watching {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Watching {
+    /// Ends at the next event; nothing more is reported after this.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Reports every change of every model's state until stopped or the engine goes.
+pub fn watch(port: u16, key: &str, mut on: impl FnMut(String, State) + Send + 'static) -> Watching {
+    use std::io::BufRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let (url, auth) = (url(port, "/models/sse"), format!("Bearer {key}"));
+    std::thread::spawn(move || {
+        let Ok(r) = ureq::get(&url).set("Authorization", &auth).call() else {
+            return;
+        };
+        for line in std::io::BufReader::new(r.into_reader()).lines() {
+            let Ok(line) = line else { return };
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some((id, st)) = parse_event(&line) {
+                on(id, st);
+            }
+        }
+    });
+    Watching { stop }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = r#"{"data":[
+      {"id":"lfm3-1.7b","status":{"value":"loaded"},"architecture":{"input_modalities":["text"]},"context_length":32768},
+      {"id":"gemma-4-26b-a4b","status":{"value":"unloaded","args":["x"]},"architecture":{"input_modalities":["text","image"]},"context_length":131072},
+      {"id":"odd","status":{"value":"loading"}}]}"#;
+
+    #[test]
+    fn reads_the_router_list() {
+        let m = parse_list(LIST).unwrap();
+        assert_eq!(m.len(), 3);
+        assert_eq!(
+            m[0],
+            Model {
+                id: "lfm3-1.7b".into(),
+                state: State::Loaded,
+                inputs: vec![],
+                context: 32768
+            }
+        );
+        assert_eq!(m[1].inputs, vec!["image".to_string()]);
+        assert_eq!(m[1].state, State::Unloaded);
+        assert_eq!(m[2].state, State::Loading(0.0));
+        assert!(parse_list("not json").is_err());
+    }
+
+    #[test]
+    fn reads_live_events() {
+        let ev = |l: &str| parse_event(l);
+        assert_eq!(
+            ev(r#"data: {"model":"lfm3-1.7b","event":"model_status","data":{"status":"loading"}}"#),
+            Some(("lfm3-1.7b".into(), State::Loading(0.0)))
+        );
+        assert_eq!(
+            ev(
+                r#"data: {"model":"lfm3-1.7b","event":"status_change","data":{"status":"loading","progress":{"stages":["text_model"],"current":"text_model","value":0.5}}}"#
+            ),
+            Some(("lfm3-1.7b".into(), State::Loading(0.5)))
+        );
+        assert_eq!(
+            ev(
+                r#"data: {"model":"lfm3-1.7b","event":"status_change","data":{"status":"loaded","info":{"id":"lfm3-1.7b"}}}"#
+            ),
+            Some(("lfm3-1.7b".into(), State::Loaded))
+        );
+        assert_eq!(
+            ev(
+                r#"data: {"model":"lfm3-1.7b","event":"status_change","data":{"status":"unloaded","exit_code":0}}"#
+            ),
+            Some(("lfm3-1.7b".into(), State::Unloaded))
+        );
+        assert_eq!(ev(""), None);
+        assert_eq!(ev("data: {}"), None);
+        assert_eq!(ev(": keepalive"), None);
+    }
+
+    /// A fake router: answers one request with `body`, reports what it was asked.
+    fn fake(body: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = s.read(&mut buf).unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn load_sends_the_model_with_the_key() {
+        let (port, asked) = fake(r#"{"success":true}"#);
+        load(port, "k1", "lfm3-1.7b").unwrap();
+        let req = asked.recv().unwrap();
+        assert!(req.starts_with("POST /models/load "), "{req}");
+        assert!(req.contains("Bearer k1"));
+        assert!(req.contains(r#"{"model":"lfm3-1.7b"}"#));
+    }
+
+    #[test]
+    fn list_and_unload_talk_to_the_router() {
+        let (port, asked) = fake(LIST);
+        assert_eq!(list(port, "k").unwrap().len(), 3);
+        assert!(asked.recv().unwrap().starts_with("GET /models "));
+        let (port, asked) = fake(r#"{"success":true}"#);
+        unload(port, "k", "x").unwrap();
+        assert!(asked.recv().unwrap().starts_with("POST /models/unload "));
+        assert!(load(crate::router::free_port(), "k", "x").is_err());
+    }
+
+    #[test]
+    fn watch_streams_until_stopped() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            for st in ["loading", "loaded"] {
+                let _ = write!(s, "data: {{\"model\":\"m\",\"event\":\"status_change\",\"data\":{{\"status\":\"{st}\"}}}}\n\n");
+                let _ = s.flush();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = watch(port, "k", move |id, st| {
+            let _ = tx.send((id, st));
+        });
+        let t = std::time::Duration::from_secs(3);
+        assert_eq!(
+            rx.recv_timeout(t).unwrap(),
+            ("m".into(), State::Loading(0.0))
+        );
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("m".into(), State::Loaded));
+        w.stop();
+    }
+}

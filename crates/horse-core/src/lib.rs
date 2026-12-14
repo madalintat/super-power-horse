@@ -4,6 +4,7 @@ pub mod config;
 pub mod engines;
 pub mod gateway;
 pub mod gguf;
+pub mod live;
 pub mod machine;
 pub mod models;
 pub mod router;
