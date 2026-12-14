@@ -19,15 +19,17 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
   export WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland
   fail() { echo "FAIL: $1"; grep -v "^\[" "$0/horse.log" | tail -5; exit 1; }
-  WAYLAND_DEBUG=1 "$1" > "$0/horse.log" 2>&1 &
+  # first start from a launcher: `horse toggle` with nothing running opens the panel
+  WAYLAND_DEBUG=1 "$1" toggle > "$0/horse.log" 2>&1 &
   sleep 4
-  "$1" toggle; sleep 2
-  grep -q "get_layer_surface.*\"super-power-horse\"" "$0/horse.log" || fail "no layer surface named super-power-horse"
+  grep -q "get_layer_surface.*\"super-power-horse\"" "$0/horse.log" || fail "the first start did not open the panel"
+  grim "$2/panel-first.png"
+  "$1" toggle; sleep 1; "$1" toggle; sleep 2
   grim "$2/panel-open.png"
   "$1" toggle; sleep 1
   grim "$2/panel-closed.png"
   [ "$(magick compare -metric AE "$2/panel-open.png" "$2/panel-closed.png" null: 2>&1 | cut -d" " -f1)" != "0" ] || fail "toggling changed nothing"
-  "$1"; sleep 1
+  "$1"; sleep 3
   n=0; for p in $(pgrep -x llama-server); do case $(readlink /proc/$p/exe) in */super-power-horse/engines/*) n=$((n+1));; esac; done
   [ "$n" -le 2 ] || fail "$n engines running" # the router, and at most one model it started
   [ "$(pgrep -xc horse)" = 1 ] || fail "more than one horse running"

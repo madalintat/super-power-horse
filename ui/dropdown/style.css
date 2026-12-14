@@ -22,17 +22,18 @@ html, body { margin: 0; height: 100%; background: var(--color-clear); overflow: 
 body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-smoothing: antialiased; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .card {
-  position: absolute; top: var(--bar); right: var(--s2); width: 420px; height: 560px;
+  position: absolute; top: var(--bar); right: var(--s2); width: 420px; max-height: calc(100vh - var(--bar) - var(--s2));
   display: flex; flex-direction: column; background: var(--color-paper); border-radius: var(--r-card);
   box-shadow: 0 0 0 1px var(--color-rule), 0 24px 48px -16px var(--color-shadow); overflow: hidden;
 }
-.sheet { position: relative; flex: 1; overflow-y: auto; padding: var(--s6); }
+.sheet { position: relative; flex: 0 1 auto; min-height: 120px; overflow-y: auto; padding: var(--s6); }
+.card[data-state="rest"] .sheet { display: none; }
 .sheet canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .asked, .answer { position: relative; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .asked { color: var(--color-ink-3); margin-bottom: var(--s3); }
 .answer { font-size: 18px; line-height: 1.5; letter-spacing: -.005em; }
-.card[data-state="rest"] .asked, .card[data-state="rest"] .answer { display: none; }
-.ask { padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--color-rule); }
+.ask { padding: var(--s3) var(--s4) var(--s4); }
+.card:not([data-state="rest"]) .ask { border-top: 1px solid var(--color-rule); }
 #q {
   width: 100%; font: inherit; font-size: 20px; color: var(--color-ink); background: var(--color-clear);
   border: 0; padding: var(--s2) 0; caret-color: var(--color-pen); outline: none;

@@ -125,7 +125,7 @@ test('Esc and a click outside hide the panel', async () => {
   await page.press('#q', 'Escape');
   await page.mouse.click(40, 700);
   assert.equal((await calls(page, 'hide_panel')).length, 2);
-  await page.click('.card .sheet');
+  await page.click('.card .picks');
   assert.equal((await calls(page, 'hide_panel')).length, 2);
 });
 
@@ -173,4 +173,17 @@ test('a long conversation is trimmed to whole turns, starting with a question', 
   assert.equal(last.at(-1)[1], 'Q11');
   assert.ok(last.length <= 19 && last.length % 2 === 1);
   last.forEach(([role], i) => assert.equal(role, i % 2 ? 'assistant' : 'user'));
+});
+
+test('at rest the card is just the box, and an answer grows it within the screen', async () => {
+  const page = await open({ ...READY, pieces: [...words('Line. '.repeat(400)), { kind: 'Done' }] });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  const rest = await page.locator('.card').boundingBox();
+  assert.ok(rest.height < 200, `rest height ${rest.height}`);
+  await page.fill('#q', 'Long?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  const big = await page.locator('.card').boundingBox();
+  assert.ok(big.height > rest.height && big.y + big.height <= 720 - 8, JSON.stringify(big));
 });
