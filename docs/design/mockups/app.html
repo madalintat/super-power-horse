@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Plotter: the full app</title>
+<meta name="description" content="The full app window in the Plotter world: sheets, talking, and the computer's own page.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rethink+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Hallmark · theme: custom · idea: "your computer at work, drawn in pen, line by line" · vibe: "a pen plotter in a quiet white room" · paper light, display grotesk-light, accent chromatic-blue */
+/* critique: the sheet is the only surface; history is a stack of sheets; the machine page is drawn in the same ink */
+:root{
+  --color-paper:oklch(99% 0 0);
+  --color-desk:oklch(95.5% 0.003 250);
+  --color-ink:oklch(18% 0.01 260);
+  --color-ink-2:oklch(46% 0.01 260);
+  --color-ink-3:oklch(64% 0.008 260);
+  --color-rule:oklch(90% 0.004 260);
+  --color-pen:oklch(45% 0.2 264);
+  --color-shadow:oklch(20% 0.02 260 / .22);
+  --font-ui:"Rethink Sans",ui-sans-serif,sans-serif;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s8:32px;--s10:40px;--s12:48px;--s16:64px;--s20:80px;
+  --r-win:16px;--r-card:12px;--r-ctl:8px;
+}
+*{box-sizing:border-box}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--color-desk);color:var(--color-ink);font:400 16px/1.5 var(--font-ui);font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:var(--s12) var(--s10) var(--s20)}
+h1{font-weight:400;font-size:56px;line-height:1;letter-spacing:-.035em;margin:0 0 var(--s3);text-wrap:balance}
+.lead{margin:0 0 var(--s10);color:var(--color-ink-2);max-width:68ch;text-wrap:pretty}
+h2{font-weight:500;font-size:20px;letter-spacing:-.01em;margin:var(--s16) 0 var(--s4)}
+.win{display:grid;grid-template-columns:240px minmax(0,1fr) 240px;height:720px;background:var(--color-desk);border-radius:var(--r-win);box-shadow:0 0 0 1px var(--color-rule),0 32px 64px -32px var(--color-shadow);overflow:hidden}
+.left{padding:var(--s5) var(--s4);display:flex;flex-direction:column;gap:var(--s4);border-right:1px solid var(--color-rule)}
+.mark{display:flex;align-items:center;gap:var(--s2);font-weight:700;font-size:18px;letter-spacing:-.02em}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--color-ink);display:block}
+.new{font:inherit;font-size:14px;font-weight:500;background:var(--color-paper);border:1px solid var(--color-rule);border-radius:var(--r-ctl);padding:var(--s2) var(--s3);text-align:left;color:var(--color-ink);cursor:pointer}
+.new:hover{background:var(--color-desk)}.new:active{transform:translateY(1px)}.new:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.sheets{display:flex;flex-direction:column;gap:var(--s2);overflow:hidden}
+.sh{display:grid;grid-template-columns:40px minmax(0,1fr);gap:var(--s3);align-items:center;padding:var(--s2);border-radius:var(--r-ctl);cursor:pointer}
+.sh:hover{background:var(--color-paper)}
+.sh.on{background:var(--color-paper);box-shadow:0 0 0 1px var(--color-rule)}
+.sh canvas,.sh img{width:40px;height:40px;border-radius:4px;background:var(--color-paper);box-shadow:0 0 0 1px var(--color-rule);object-fit:cover;display:block}
+.sh b{display:block;font-weight:500;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sh span{color:var(--color-ink-3);font-size:13px}
+.left .foot{margin-top:auto;font-size:13px;color:var(--color-ink-2)}
+.left .foot a{color:var(--color-ink);text-decoration:underline;text-underline-offset:3px}
+.mid{padding:var(--s5);display:flex;flex-direction:column;gap:var(--s4);min-width:0}
+.sheet{flex:1;background:var(--color-paper);border-radius:var(--r-card);box-shadow:0 1px 0 var(--color-rule),0 16px 32px -20px var(--color-shadow);position:relative;overflow:hidden;padding:var(--s10) var(--s12)}
+.sheet canvas.tr{position:absolute;right:var(--s8);top:var(--s8);width:200px;height:200px}
+.q{color:var(--color-ink-2);margin:0 0 var(--s6);max-width:44ch}
+.a{font-size:22px;line-height:1.45;letter-spacing:-.01em;max-width:34ch;margin:0 0 var(--s4)}
+.a .pen{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--color-ink);vertical-align:2px;margin-left:var(--s1)}
+.compose{background:var(--color-paper);border-radius:var(--r-card);box-shadow:0 0 0 1px var(--color-rule);padding:var(--s3) var(--s4);display:flex;align-items:center;gap:var(--s3)}
+.compose .in{flex:1;color:var(--color-ink-3);font-size:17px}
+.seg{display:flex;gap:var(--s1)}
+.pick{font:inherit;font-size:13px;color:var(--color-ink-2);background:none;border:1px solid transparent;border-radius:var(--r-ctl);padding:var(--s1) var(--s2);cursor:pointer}
+.pick:hover{color:var(--color-ink);border-color:var(--color-rule)}.pick:active{transform:translateY(1px)}.pick:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.pick[aria-pressed="true"]{color:var(--color-paper);background:var(--color-ink)}
+.right{padding:var(--s5) var(--s4);border-left:1px solid var(--color-rule);font-size:14px;display:flex;flex-direction:column;gap:var(--s5)}
+.fact b{display:block;font-weight:500}
+.fact span{color:var(--color-ink-2)}
+.right .big{font-size:40px;line-height:1;letter-spacing:-.03em;font-weight:400}
+.right .big small{font-size:14px;color:var(--color-ink-2);letter-spacing:0;margin-left:var(--s1)}
+/* the computer's page */
+.machine{background:var(--color-paper);border-radius:var(--r-win);box-shadow:0 0 0 1px var(--color-rule),0 32px 64px -32px var(--color-shadow);padding:var(--s10) var(--s12)}
+.hw{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s6);padding-bottom:var(--s8);border-bottom:1px solid var(--color-ink)}
+.hw small{display:block;color:var(--color-ink-2);font-size:14px}
+.hw b{font-weight:400;font-size:44px;line-height:1.05;letter-spacing:-.035em}
+.hw b span{font-size:18px;color:var(--color-ink-2);letter-spacing:0;margin-left:var(--s1)}
+.models{width:100%;border-collapse:collapse;margin-top:var(--s4)}
+.models th{text-align:left;font-weight:400;color:var(--color-ink-3);font-size:14px;padding:var(--s3) 0;border-bottom:1px solid var(--color-rule)}
+.models td{padding:var(--s4) 0;border-bottom:1px solid var(--color-rule);vertical-align:middle}
+.models td:first-child{font-weight:500}
+.models td.n{font-size:24px;letter-spacing:-.02em}
+.models canvas{width:180px;height:20px;display:block}
+.models .note{color:var(--color-ink-2);font-size:14px}
+.link{font:inherit;font-size:14px;font-weight:500;background:none;border:0;padding:0;color:var(--color-ink);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.link:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.legend{display:flex;gap:var(--s6);margin-top:var(--s4);color:var(--color-ink-2);font-size:14px}
+@media (prefers-reduced-motion: reduce){*{transition:none}}
+</style></head>
+<body><div class="wrap">
+
+<h1>The full app</h1>
+<p class="lead">The same sheet, bigger. Every conversation, picture and recording is a sheet; the left side is the stack, each one showing its own trace. The right side holds the facts of this sheet in plain words. Below it, the computer’s own page: what it has, what fits, how fast, all drawn in the same ink.</p>
+
+<div class="win">
+  <div class="left">
+    <div class="mark"><span class="dot"></span>Name</div>
+    <button class="new" type="button">New sheet</button>
+    <div class="sheets">
+      <div class="sh on"><canvas aria-hidden="true" data-seed="3"></canvas><div><b>Why sunsets are orange</b><span>Now</span></div></div>
+      <div class="sh"><img src="./horse.jpg" alt=""><div><b>A chrome horse in the rain</b><span>Today</span></div></div>
+      <div class="sh"><canvas aria-hidden="true" data-seed="7"></canvas><div><b>Notes from the Monday call</b><span>Today, 12 min of audio</span></div></div>
+      <div class="sh"><img src="./llama.jpg" alt=""><div><b>A llama poster at sunrise</b><span>Today</span></div></div>
+      <div class="sh"><canvas aria-hidden="true" data-seed="11"></canvas><div><b>Find big files on Linux</b><span>Yesterday</span></div></div>
+      <div class="sh"><canvas aria-hidden="true" data-seed="19"></canvas><div><b>Read the cover letter aloud</b><span>Friday</span></div></div>
+    </div>
+    <div class="foot">Everything stays on this computer. <a href="#machine">This computer</a></div>
+  </div>
+  <div class="mid">
+    <div class="sheet">
+      <canvas class="tr" id="tr" aria-label="This answer's trace"></canvas>
+      <p class="q">Why is the sky orange at sunset?</p>
+      <p class="a">At sunset the light crosses far more air to reach you. Air scatters blue light the most, so the blue is spent along the way, and what arrives is the orange and red end of the light.<span class="pen" aria-hidden="true"></span></p>
+    </div>
+    <div class="compose"><span class="in">Ask a follow up</span>
+      <div class="seg" role="group" aria-label="What it does with your words"><button class="pick" type="button" aria-pressed="true">Ask</button><button class="pick" type="button" aria-pressed="false">Draw</button><button class="pick" type="button" aria-pressed="false">Listen</button><button class="pick" type="button" aria-pressed="false">Speak</button></div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="fact"><div class="big">39<small>words a second</small></div></div>
+    <div class="fact"><b>Answered by</b><span>MiniCPM 5, the everyday talker</span></div>
+    <div class="fact"><b>Thought for</b><span>2 seconds</span></div>
+    <div class="fact"><b>Where</b><span>This laptop, offline</span></div>
+    <div class="fact"><b>Ask a harder model</b><span><button class="link" type="button">Try Qwen 3.6</button>, slower and more careful</span></div>
+  </div>
+</div>
+
+<h2 id="machine">This computer</h2>
+<div class="machine">
+  <div class="hw">
+    <div><small>Graphics card</small><b>4<span>GB, RTX A1000</span></b></div>
+    <div><small>Memory</small><b>31<span>GB</span></b></div>
+    <div><small>Free disk</small><b>406<span>GB</span></b></div>
+    <div><small>Models here</small><b>8<span>using 31 GB</span></b></div>
+  </div>
+  <table class="models">
+    <tr><th>Model</th><th>Does</th><th>How it fits</th><th>Speed here</th><th></th></tr>
+    <tr><td>MiniCPM 5</td><td>Talk</td><td><canvas aria-hidden="true" data-fit="0.7"></canvas></td><td class="n">39 a second</td><td class="note">The everyday talker</td></tr>
+    <tr><td>LFM3 1.7B</td><td>Talk</td><td><canvas aria-hidden="true" data-fit="1"></canvas></td><td class="n">75 a second</td><td class="note">Instant, short answers</td></tr>
+    <tr><td>Qwen 3.6</td><td>Talk, see pictures</td><td><canvas aria-hidden="true" data-fit="0.18"></canvas></td><td class="n">19 a second</td><td class="note">Careful, reads pictures</td></tr>
+    <tr><td>Cohere Transcribe</td><td>Listen</td><td><canvas aria-hidden="true" data-fit="1"></canvas></td><td class="n">2 min in 2 s</td><td class="note">Turns recordings into words</td></tr>
+    <tr><td>FLUX 3 Klein</td><td>Draw</td><td><canvas aria-hidden="true" data-fit="0.85"></canvas></td><td class="n">80 s a picture</td><td class="note">Draws and edits pictures</td></tr>
+    <tr><td>Gemma 4 26B</td><td>Talk</td><td><canvas aria-hidden="true" data-fit="0.14"></canvas></td><td class="n">10 a second</td><td class="note">Slower than Qwen here. <button class="link" type="button">Remove, frees 16 GB</button></td></tr>
+  </table>
+  <div class="legend"><span>Solid ink: on the graphics card, fast</span><span>Hatched: spills into memory, slower</span></div>
+</div>
+
+</div>
+<script>
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function ctx(c){const r=c.getBoundingClientRect();const d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const x=c.getContext('2d');x.scale(d,d);return {x,w:r.width,h:r.height};}
+function rng(seed){let s=seed*9301+49297;return()=>{s=(s*9301+49297)%233280;return s/233280;};}
+function trace(c,seed,n){const {x,w,h}=ctx(c);const R=rng(seed);x.strokeStyle=css('--color-pen');x.lineWidth=.7;
+  for(let i=0;i<n;i++){let px=w*.1+R()*w*.8,py=h*.1+R()*h*.8;x.beginPath();x.moveTo(px,py);
+    for(let k=0;k<50;k++){const a=(Math.sin(px*.03+seed)*Math.cos(py*.027-seed*.5)+Math.sin((px+py)*.012+seed))*Math.PI;px+=Math.cos(a)*1.6;py+=Math.sin(a)*1.6;if(px<2||px>w-2||py<2||py>h-2)break;x.lineTo(px,py);}x.stroke();}}
+document.querySelectorAll('.sh canvas').forEach(c=>trace(c,+c.dataset.seed,22));
+trace(document.getElementById('tr'),3,110);
+document.querySelectorAll('canvas[data-fit]').forEach(c=>{const {x,w,h}=ctx(c);const f=+c.dataset.fit;const ink=css('--color-pen');
+  x.fillStyle=ink;x.fillRect(0,4,w*f,h-8);x.strokeStyle=ink;x.lineWidth=.8;
+  for(let i=w*f;i<w;i+=4){x.beginPath();x.moveTo(i,h-4);x.lineTo(i+6,4);x.stroke();}
+  x.strokeRect(.5,4.5,w-1,h-9);});
+document.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{b.parentElement.querySelectorAll('.pick').forEach(o=>o.setAttribute('aria-pressed','false'));b.setAttribute('aria-pressed','true');}));
+</script>
+</body></html>

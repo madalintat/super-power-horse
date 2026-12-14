@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Plotter: the local AI app, drawn as it works</title>
+<meta name="description" content="Direction six: everything the app makes is drawn line by line in pen, on white.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rethink+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Hallmark · theme: custom · idea: "your computer at work, drawn in pen, line by line" · vibe: "a pen plotter in a quiet white room" · paper light, display grotesk-light, accent chromatic-blue */
+/* critique: one ink for the machine, everything else black on white */
+/* custom · idea: "your computer at work, drawn in pen, line by line" · vibe: "a pen plotter in a quiet white room" */
+:root{
+  --color-paper:oklch(99% 0 0);
+  --color-desk:oklch(95.5% 0.003 250);
+  --color-ink:oklch(18% 0.01 260);
+  --color-ink-2:oklch(46% 0.01 260);
+  --color-ink-3:oklch(66% 0.008 260);
+  --color-rule:oklch(90% 0.004 260);
+  --color-pen:oklch(45% 0.2 264);
+  --color-pen-soft:oklch(45% 0.2 264 / .18);
+  --color-shadow:oklch(20% 0.02 260 / .22);
+  --font-ui:"Rethink Sans",ui-sans-serif,sans-serif;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s8:32px;--s10:40px;--s12:48px;--s16:64px;--s20:80px;
+  --r-card:16px;--r-ctl:8px;
+}
+*{box-sizing:border-box}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--color-desk);color:var(--color-ink);font:400 16px/1.5 var(--font-ui);font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:var(--s12) var(--s10) var(--s20)}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s12);align-items:end;margin-bottom:var(--s10)}
+h1{font-weight:400;font-size:72px;line-height:.95;letter-spacing:-.035em;margin:0;text-wrap:balance;overflow-wrap:break-word;min-width:0}
+.head p{margin:0;color:var(--color-ink-2);max-width:60ch;text-wrap:pretty}
+.flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s6)}
+.step{margin:0 0 var(--s3);font-weight:500}
+.step span{color:var(--color-ink-3);font-weight:400}
+.card{background:var(--color-paper);border-radius:var(--r-card);box-shadow:0 1px 0 var(--color-rule),0 24px 48px -24px var(--color-shadow);overflow:hidden}
+.sheet{position:relative;aspect-ratio:1/1;border-bottom:1px solid var(--color-rule)}
+.sheet canvas{position:absolute;inset:0;width:100%;height:100%}
+.ask{padding:var(--s5) var(--s6) var(--s2);font-size:24px;line-height:1.2;letter-spacing:-.015em;min-height:var(--s16)}
+.ask.empty{color:var(--color-ink-3)}
+.caret{display:inline-block;width:2px;height:24px;background:var(--color-pen);vertical-align:-4px;margin-left:var(--s1)}
+.picks{display:flex;gap:var(--s2);padding:var(--s2) var(--s6) var(--s6);flex-wrap:wrap}
+.pick{font:inherit;font-size:14px;color:var(--color-ink-2);background:none;border:1px solid var(--color-rule);border-radius:var(--r-ctl);padding:var(--s1) var(--s3);cursor:pointer;transition:background-color .12s,color .12s}
+.pick:hover{color:var(--color-ink);background:var(--color-desk)}
+.pick:active{transform:translateY(1px)}
+.pick:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.pick[aria-pressed="true"]{color:var(--color-paper);background:var(--color-ink);border-color:var(--color-ink)}
+.state{display:flex;justify-content:space-between;align-items:baseline;padding:var(--s4) var(--s6) var(--s5)}
+.state b{font-weight:500;font-size:20px;letter-spacing:-.01em}
+.state span{color:var(--color-ink-3);font-size:14px}
+.photo{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;border-bottom:1px solid var(--color-rule)}
+.acts{display:flex;gap:var(--s2);padding:0 var(--s6) var(--s6)}
+.btn{font:inherit;font-size:14px;font-weight:500;border-radius:var(--r-ctl);padding:var(--s2) var(--s4);border:1px solid var(--color-rule);background:var(--color-paper);color:var(--color-ink);cursor:pointer;transition:background-color .12s}
+.btn:hover{background:var(--color-desk)}
+.btn:active{transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid var(--color-pen);outline-offset:2px}
+.btn.main{background:var(--color-ink);color:var(--color-paper);border-color:var(--color-ink)}
+.why{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s6);margin-top:var(--s16)}
+.why div{border-top:1px solid var(--color-ink);padding-top:var(--s3)}
+.why b{display:block;font-weight:500;margin-bottom:var(--s1)}
+.why p{margin:0;color:var(--color-ink-2);font-size:15px;text-wrap:pretty}
+@media (prefers-reduced-motion: reduce){.pick,.btn{transition:none}}
+</style></head>
+<body><div class="wrap">
+
+<div class="head">
+  <h1>Everything it makes, drawn while you watch</h1>
+  <p>Your computer does the work, so you see the work. A pen draws on a white sheet as the model runs: a picture is hatched in line by line, an answer leaves its own trace, and every run looks different because every run is. One ink for the machine, ballpoint blue. Everything else is black on white.</p>
+</div>
+
+<div class="flow">
+  <div>
+    <p class="step">Open it <span>the sheet keeps your last trace</span></p>
+    <div class="card">
+      <div class="sheet"><canvas id="c1" aria-label="The trace left by the last answer"></canvas></div>
+      <div class="ask empty">What do you want?<span class="caret"></span></div>
+      <div class="picks" role="group" aria-label="What it can do">
+        <button class="pick" type="button" aria-pressed="false">Ask</button><button class="pick" type="button" aria-pressed="false">Draw</button><button class="pick" type="button" aria-pressed="false">Listen</button><button class="pick" type="button" aria-pressed="false">Speak</button>
+      </div>
+    </div>
+  </div>
+  <div>
+    <p class="step">It works <span>the pen hatches the picture in</span></p>
+    <div class="card">
+      <div class="sheet"><canvas id="c2" aria-label="The picture being drawn"></canvas></div>
+      <div class="state"><b>45 seconds left</b><span>a chrome horse in the rain</span></div>
+      <div class="acts"><button class="btn" type="button">Stop</button></div>
+    </div>
+  </div>
+  <div>
+    <p class="step">Done <span>the drawing becomes the picture</span></p>
+    <div class="card">
+      <img class="photo" src="./horse.jpg" alt="A chrome horse galloping through a neon city in the rain">
+      <div class="state"><b>A chrome horse in the rain</b><span>80 s, this laptop</span></div>
+      <div class="acts"><button class="btn main" type="button">Open</button><button class="btn" type="button">Again</button><button class="btn" type="button">Change it</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="why">
+  <div><b>The pen is the presence</b><p>A single point of ink, resting on the sheet. It moves only when the computer is working.</p></div>
+  <div><b>Progress you can trust</b><p>Each line is one real step of the model. When the sheet is full, it is done.</p></div>
+  <div><b>Every run leaves a trace</b><p>The drawing comes from the run itself, so your history is a stack of sheets no one else has.</p></div>
+  <div><b>Quiet everywhere else</b><p>Black on white, one family, no glow. The blue ink is the only colour in the app.</p></div>
+</div>
+
+</div>
+<script>
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const pen = getComputedStyle(document.documentElement).getPropertyValue('--color-pen').trim();
+function sheet(id){const c=document.getElementById(id);const r=c.getBoundingClientRect();const d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const x=c.getContext('2d');x.scale(d,d);return {x,w:r.width,h:r.height};}
+function noise(x,y,s){return Math.sin(x*0.011+s)*Math.cos(y*0.013-s*0.7)+Math.sin((x+y)*0.006+s*1.3)*0.6;}
+/* 1: a flow-field trace, already drawn, with the pen resting at its end */
+function trace(){const {x,w,h}=sheet('c1');x.strokeStyle=pen;x.lineWidth=0.8;x.globalAlpha=.85;let last=[w/2,h/2];
+  for(let i=0;i<150;i++){let px=w*0.12+Math.random()*w*0.76,py=h*0.12+Math.random()*h*0.76;x.beginPath();x.moveTo(px,py);
+    for(let k=0;k<60;k++){const a=noise(px,py,2.1)*Math.PI;px+=Math.cos(a)*2.2;py+=Math.sin(a)*2.2;if(px<w*.08||px>w*.92||py<h*.08||py>h*.92)break;x.lineTo(px,py);}x.stroke();last=[px,py];}
+  x.globalAlpha=1;x.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--color-ink').trim();x.beginPath();x.arc(w/2,h/2,5,0,Math.PI*2);x.fill();}
+/* 2: hatching the picture in, row by row, at the image's own brightness */
+function hatch(){const {x,w,h}=sheet('c2');const img=new Image();img.src='./horse.jpg';img.onload=()=>{
+  const off=document.createElement('canvas');const cols=110,rows=110;off.width=cols;off.height=rows;const o=off.getContext('2d');
+  const s=Math.min(img.width,img.height);o.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,cols,rows);const px=o.getImageData(0,0,cols,rows).data;
+  const cw=w/cols,ch=h/rows;let row=0;
+  function draw(){const upto=reduce?Math.floor(rows*0.56):row;
+    x.clearRect(0,0,w,h);x.strokeStyle=pen;x.lineWidth=0.7;
+    for(let r=0;r<upto;r++){const y=r*ch+ch/2;for(let c=0;c<cols;c++){const i=(r*cols+c)*4;const lum=(px[i]*.3+px[i+1]*.59+px[i+2]*.11)/255;
+        const ink=Math.pow(1-lum,1.6);if(ink<0.06)continue;x.lineWidth=0.25+ink*ch*0.95;x.beginPath();x.moveTo(c*cw,y);x.lineTo(c*cw+cw*1.02,y);x.stroke();}}
+    const py=upto*ch;x.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--color-ink').trim();x.beginPath();x.arc(w*((Date.now()/14)%1000)/1000,py,4,0,Math.PI*2);x.fill();
+    if(!reduce){row=(row+0.35)%(rows*0.98);requestAnimationFrame(draw);}}
+  draw();};}
+document.querySelectorAll('.pick').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.pick').forEach(o=>o.setAttribute('aria-pressed','false'));b.setAttribute('aria-pressed','true');}));
+addEventListener('load',()=>{trace();hatch();});
+</script>
+</body></html>

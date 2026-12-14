@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:transparent;color:#0a0a0a;font:15px/1.5 Inter,system-ui}
+.card{position:absolute;top:28px;right:8px;width:420px;height:560px;box-sizing:border-box;background:#fff;
+  border:1px solid #e4e4e7;border-radius:14px;padding:18px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 12px 32px rgba(0,0,0,.12)}
+h1{font-size:18px;font-weight:500;margin:0 0 12px}
+input{width:100%;box-sizing:border-box;font:inherit;border:1px solid #e4e4e7;border-radius:10px;padding:10px}
+</style></head><body><div class="card" id="card"><h1>Dropdown test</h1>
+<input placeholder="Type here to check keyboard focus" autofocus><p id="t"></p></div>
+<script>
+const hide=()=>window.__TAURI_INTERNALS__.invoke('hide_panel');
+document.getElementById('t').textContent='opened '+new Date().toLocaleTimeString();
+document.addEventListener('mousedown',e=>{ if(!document.getElementById('card').contains(e.target)) hide(); });
+if(location.hash==='#selftest'||new URLSearchParams(location.search).has('x')){}
+if(window.__SELFTEST__)setTimeout(hide,2000);
+document.addEventListener('keydown',e=>{ if(e.key==='Escape') hide(); });
+</script></body></html>
