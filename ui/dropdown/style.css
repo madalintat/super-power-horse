@@ -115,6 +115,9 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .note { padding: var(--s4); color: var(--color-ink-3); font-size: 14px; }
 .card[data-state="asking"] #models { display: none; }
 #fresh { display: none; }
+#record, #cancel { display: none; }
+.card[data-mode="listen"]:is([data-state="rest"], [data-state="answered"])[data-view="ask"] #record { display: inline-block; }
+.card[data-recording="yes"] #cancel { display: inline-block; }
 .card[data-state="answered"][data-view="ask"] #fresh { display: inline-block; }
 /* Draw: the hatching while it draws, then the picture */
 .card[data-state="drawing"] .stop { display: inline-block; }

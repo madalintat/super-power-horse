@@ -11,9 +11,18 @@ use std::sync::Arc;
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind")]
 pub enum Heard {
-    Piece { done: usize, total: usize },
-    Done { text: String },
-    Failed { text: String },
+    /// The microphone is on.
+    Recording,
+    Piece {
+        done: usize,
+        total: usize,
+    },
+    Done {
+        text: String,
+    },
+    Failed {
+        text: String,
+    },
 }
 
 /// A path as people paste it: quoted, from a file manager as `file://` with
@@ -93,6 +102,72 @@ pub fn listen_file(
         });
     });
     Ok(())
+}
+
+/// Longest a recording runs before it is ended by itself.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Records the microphone until `finish_record`; then, if kept, writes it down like a file.
+#[tauri::command]
+pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let shared = app.state::<Shared>();
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut l = shared.listening.lock().unwrap();
+        if l.is_some() {
+            return Err("Something is already being written down. Wait for it, or stop it.".into());
+        }
+        *l = Some(stop.clone());
+    }
+    shared.busy.fetch_add(1, Ordering::SeqCst);
+    let (keep_tx, keep_rx) = std::sync::mpsc::channel::<bool>();
+    *shared.recorder.lock().unwrap() = Some(keep_tx);
+    let (port, key) = shared.link();
+    // its own thread for the whole recording: the recorder is tied to the thread that starts it
+    std::thread::spawn(move || {
+        let target = std::env::var("HORSE_MIC").ok();
+        let words = listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref())
+            .and_then(|mic| {
+                let _ = on.send(Heard::Recording);
+                // ended by finish_record, or by itself after LONGEST; a closed channel is a cancel
+                let keep = keep_rx
+                    .recv_timeout(LONGEST)
+                    .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout));
+                if !keep {
+                    return Err("Cancelled. The recording was thrown away.".to_string());
+                }
+                let (_scratch, file) = mic.finish()?;
+                listen::listen(
+                    &file,
+                    port,
+                    &key,
+                    "listen",
+                    &mut |done, total| {
+                        let _ = on.send(Heard::Piece { done, total });
+                    },
+                    &stop,
+                )
+            });
+        let s = app.state::<Shared>();
+        *s.recorder.lock().unwrap() = None;
+        *s.listening.lock().unwrap() = None;
+        s.busy.fetch_sub(1, Ordering::SeqCst);
+        let _ = on.send(match words {
+            Ok(text) => Heard::Done { text },
+            Err(text) => Heard::Failed { text },
+        });
+    });
+    Ok(())
+}
+
+/// Ends the recording: `keep` writes it down, otherwise it is thrown away.
+#[tauri::command]
+pub fn finish_record(keep: bool, app: tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(tx) = app.state::<Shared>().recorder.lock().unwrap().take() {
+        let _ = tx.send(keep);
+    }
 }
 
 #[tauri::command]

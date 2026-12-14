@@ -49,6 +49,8 @@ pub(crate) struct Shared {
     pub(crate) drawer: Mutex<Option<mpsc::Sender<crate::pictures::Msg>>>,
     /// The stop flag of the recording being written down.
     pub(crate) listening: Mutex<Option<Arc<AtomicBool>>>,
+    /// Ends the microphone recording: true writes it down, false throws it away.
+    pub(crate) recorder: Mutex<Option<mpsc::Sender<bool>>>,
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
@@ -355,6 +357,7 @@ pub fn run(open: bool) {
             drawer: Mutex::new(None),
             drawing: Mutex::new(None),
             listening: Mutex::new(None),
+            recorder: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -377,6 +380,8 @@ pub fn run(open: bool) {
             crate::panel::panel_place,
             crate::listening::listen_file,
             crate::listening::stop_listen,
+            crate::listening::record,
+            crate::listening::finish_record,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

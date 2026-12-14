@@ -75,6 +75,7 @@ pub fn cut_points(duration: f64, silences: &[(f64, f64)], max: f64) -> Vec<(f64,
 }
 
 /// A private folder (only this user can open it), removed with everything in it when dropped.
+#[derive(Debug)]
 pub struct Scratch(PathBuf);
 
 impl Scratch {
@@ -95,6 +96,9 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return; // handed on: see Mic::finish
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -128,13 +132,21 @@ pub fn transcribe(port: u16, key: &str, model: &str, wav: &[u8]) -> Result<Strin
         }
         Err(ureq::Error::Status(_, r)) => {
             let v: serde_json::Value = r.into_json().unwrap_or_default();
-            Err(format!(
-                "The engine could not listen: {}",
-                v["error"]["message"].as_str().unwrap_or("no reason given")
+            Err(refusal(
+                v["error"]["message"].as_str().unwrap_or("no reason given"),
             ))
         }
         Err(_) => Err("The engine is not running.".into()),
     }
+}
+
+/// What the engine said when it would not listen, in plain words.
+fn refusal(said: &str) -> String {
+    // seen when the card has no room left for the speech model's sound encoder
+    if said.contains("mtmd") {
+        return "The speech model could not run: the graphics card is too full. Close a program that uses it, or wait a minute, and try again.".into();
+    }
+    format!("The engine could not listen: {said}")
 }
 
 fn ffmpeg(args: &[&str]) -> Result<std::process::Output, String> {
@@ -232,6 +244,75 @@ pub fn listen(
         }
     }
     Ok(words.join(" "))
+}
+
+/// The microphone, recorded by PipeWire's pw-record into a private folder,
+/// in the speech model's own format (16 kHz mono).
+pub struct Mic {
+    child: std::process::Child,
+    scratch: Scratch,
+    file: PathBuf,
+}
+
+impl Mic {
+    /// Starts recording; `target` picks a microphone other than the default.
+    pub fn start(program: &Path, target: Option<&str>) -> Result<Mic, String> {
+        let scratch = Scratch::new()?;
+        let file = scratch.path().join("microphone.wav");
+        let mut cmd = Command::new(program);
+        cmd.args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
+        if let Some(t) = target {
+            // a named microphone or nothing: never quietly the default one instead
+            cmd.args(["--target", t, "-P", "{ node.dont-fallback = true }"]);
+        }
+        cmd.arg(&file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(
+                std::fs::File::create(scratch.path().join("microphone.log"))
+                    .map_err(|e| e.to_string())?,
+            );
+        let child = crate::router::spawn_tied(&mut cmd)
+            .map_err(|e| format!("The microphone could not be opened: {e}"))?;
+        Ok(Mic {
+            child,
+            scratch,
+            file,
+        })
+    }
+
+    /// The private folder the recording is in.
+    pub fn folder(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    /// Ends the recording; the folder (and the file in it) goes when the Scratch is dropped.
+    pub fn finish(mut self) -> Result<(Scratch, PathBuf), String> {
+        // INT, as Ctrl-C would: pw-record then finishes the file properly
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) };
+        let _ = self.child.wait();
+        let heard = std::fs::metadata(&self.file).map(|m| m.len()).unwrap_or(0);
+        if heard <= 44 {
+            let why = std::fs::read_to_string(self.scratch.path().join("microphone.log"))
+                .unwrap_or_default();
+            let why = why
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            return Err(format!("Nothing was recorded. {why}").trim().to_string());
+        }
+        let file = std::mem::take(&mut self.file);
+        let scratch = std::mem::replace(&mut self.scratch, Scratch(PathBuf::new()));
+        Ok((scratch, file))
+    }
+}
+
+impl Drop for Mic {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]
@@ -539,6 +620,68 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         });
         let r = listen(&short, port, "k", "listen", &mut |_, _| {}, &stop);
         assert_eq!(r, Err("Stopped.".to_string()));
+    }
+
+    /// A stand-in for pw-record: writes what it "hears" until interrupted, like the real one.
+    fn fake_recorder(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("fake-record");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn the_microphone_records_until_finished_into_a_private_file() {
+        let d = tempfile::tempdir().unwrap();
+        // the last argument is the file; INT ends it cleanly, as pw-record does
+        let rec = fake_recorder(
+            d.path(),
+            r#"for f; do :; done; trap 'exit 0' INT; printf 'RIFF%064d' 0 > "$f"; while :; do sleep 0.05; done"#,
+        );
+        let mic = Mic::start(&rec, None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (scratch, file) = mic.finish().unwrap();
+        assert!(file.starts_with(scratch.path()));
+        assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF000"));
+        let folder = scratch.path().to_path_buf();
+        drop(scratch);
+        assert!(
+            !folder.exists(),
+            "the recording goes when it has been written down"
+        );
+    }
+
+    #[test]
+    fn a_microphone_that_cannot_start_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = fake_recorder(d.path(), "echo 'no source' >&2; exit 1");
+        let mic = Mic::start(&rec, None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let e = mic.finish().unwrap_err();
+        assert!(e.starts_with("Nothing was recorded."), "{e}");
+    }
+
+    #[test]
+    fn a_cancelled_recording_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = fake_recorder(
+            d.path(),
+            r#"for f; do :; done; trap 'exit 0' INT; printf 'RIFF' > "$f"; while :; do sleep 0.05; done"#,
+        );
+        let mic = Mic::start(&rec, None).unwrap();
+        let folder = mic.folder().to_path_buf();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(mic);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn an_engine_that_cannot_run_the_speech_model_is_explained_plainly() {
+        let m = refusal("failed to process mtmd chunk");
+        assert!(m.contains("graphics card"), "{m}");
+        assert!(!m.contains("mtmd"));
+        assert_eq!(refusal("bad file"), "The engine could not listen: bad file");
     }
 
     #[test]

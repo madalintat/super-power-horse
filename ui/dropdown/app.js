@@ -76,6 +76,20 @@ async function poll() {
     invoke('selftest_step', { step: `models ${ids}` });
     setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
   }
+  // HORSE_SELFTEST=record:<seconds>: record the microphone that long, write it down, report, quit
+  if (selftest?.startsWith('record:')) {
+    const secs = Number(selftest.slice(7));
+    selftest = 'listening';
+    pickMode('listen');
+    record();
+    const me = hearing;
+    const wait = setInterval(() => {
+      if (!me.recording) return;
+      clearInterval(wait);
+      invoke('selftest_step', { step: 'recording' });
+      setTimeout(() => me.finish(true), secs * 1000);
+    }, 100);
+  }
   // HORSE_SELFTEST=listen:<file>: write a real recording down, report, quit
   if (selftest?.startsWith('listen:')) {
     const file = selftest.slice(7);
@@ -172,6 +186,7 @@ let mode = 'ask';
 const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture', listen: 'Drop a recording, or paste its path' };
 document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('click', () => {
   mode = b.dataset.mode;
+  card.dataset.mode = mode;
   document.querySelectorAll('.pick[data-mode]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
   input.placeholder = PLACEHOLDER[mode];
   input.focus();
@@ -229,40 +244,77 @@ function hear(path) {
     return foot('Getting ready', 'Your recording goes in as soon as it is');
   }
   waitingFile = null;
-  const me = { done: false };
+  writeDown(path.split('/').pop(), 'listen_file', { path });
+}
+
+/* the microphone: on until Stop (written down) or Cancel (thrown away) */
+function record() {
+  writeDown('From the microphone', 'record', {}, true);
+}
+
+function writeDown(title, command, args, mic = false) {
+  const me = { done: false, recording: false, mic, clock: null };
   hearing = me;
   pending = null;
   drawing.clear();
   shelf.hide();
   clearTrace();
-  asked.textContent = path.split('/').pop().replace(/['"]$/, '');
+  asked.textContent = title;
   answer.textContent = '';
   show('asking');
   busy('listen', true);
-  foot('Listening', 'Getting the speech model ready');
+  foot('Listening', mic ? 'Opening the microphone' : 'Getting the speech model ready');
+  const stopClock = () => { clearInterval(me.clock); me.recording = false; delete card.dataset.recording; };
   const end = (text, error) => {
     if (me.done || me !== hearing) return;
     me.done = true;
+    stopClock();
     if (selftest === 'listening') {
       invoke('selftest_step', { step: error ? `Failed ${error}` : `Done ${text}` });
       setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
     }
     hearing = null;
     busy('listen', false);
+    if (me.cancelled) {
+      asked.textContent = '';
+      show('rest');
+      foot('Ready', 'Ask anything');
+      return input.focus();
+    }
     show('answered');
     if (error) return foot('Not written down', error);
     answer.textContent = text || '';
-    foot('Written down', text ? asked.textContent : 'No speech was heard in it.');
+    foot('Written down', text ? (mic ? '' : title) : 'No speech was heard in it.');
+  };
+  me.finish = keep => {
+    if (!me.recording) return;
+    stopClock();
+    me.cancelled = !keep;
+    foot('Listening', 'Getting the speech model ready');
+    invoke('finish_record', { keep });
   };
   const on = new Channel();
   on.onmessage = p => {
+    if (me !== hearing) return;
+    if (p.kind === 'Recording') {
+      me.recording = true;
+      card.dataset.recording = 'yes';
+      const t0 = Date.now();
+      const tick = () => {
+        const s = Math.floor((Date.now() - t0) / 1000);
+        foot('Recording', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+      };
+      tick();
+      me.clock = setInterval(tick, 250);
+      return;
+    }
     if (p.kind === 'Piece') {
       if (selftest === 'listening') invoke('selftest_step', { step: `piece ${p.done} of ${p.total}` });
-      return me === hearing && foot('Listening', `Piece ${p.done} of ${p.total}`);
+      return foot('Listening', `Piece ${p.done} of ${p.total}`);
     }
     end(p.text, p.kind === 'Failed' ? p.text : null);
   };
-  invoke('listen_file', { path, on }).catch(e => end(null, String(e)));
+  invoke(command, { ...args, on }).catch(e => end(null, String(e)));
 }
 function pickMode(m) {
   document.querySelector(`.pick[data-mode="${m}"]`)?.click();
@@ -276,6 +328,13 @@ window.__TAURI__.event?.listen('tauri://drag-drop', e => {
 });
 
 // a fresh conversation: also the way out of one grown too long for the model
+$('#record').addEventListener('click', () => {
+  if (card.dataset.state === 'asking' || drawing.active) return;
+  input.value = '';
+  record();
+});
+$('#cancel').addEventListener('click', () => hearing?.finish(false));
+
 $('#fresh').addEventListener('click', () => {
   drawing.clear();
   pending = waitingFile = null;
@@ -312,6 +371,7 @@ shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
   if (drawing.active) return drawing.stop();
+  if (hearing?.recording) return hearing.finish(true);
   if (hearing) return invoke('stop_listen');
   if (!current) return;
   current.stopped = true;

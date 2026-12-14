@@ -671,3 +671,59 @@ test('the newest request wins: a recording given after a waiting question replac
   assert.equal((await calls(page, 'listen_file')).length, 0);
   assert.equal((await calls(page, 'ask'))[0][1].messages.at(-1).content ?? (await calls(page, 'ask'))[0][1].messages.at(-1)[1], 'what is a horse?');
 });
+
+/* the microphone: Record, a clock while it records, Stop writes it down, Cancel throws it away */
+async function recording() {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Listen")');
+  assert.ok(await page.locator('#record').isVisible(), 'Record shows in Listen');
+  await page.click('#record');
+  await page.waitForFunction(() => window.__ch.record);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  return page;
+}
+
+test('Record is only offered in Listen', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  assert.ok(!(await page.locator('#record').isVisible()));
+  await page.click('.pick:text("Draw")');
+  assert.ok(!(await page.locator('#record').isVisible()));
+});
+
+test('recording shows a clock, and Stop writes it down', async () => {
+  const page = await recording();
+  assert.equal(await page.locator('.foot .state').innerText(), 'Recording');
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === '0:01', null, { timeout: 3000 });
+  assert.ok(await page.locator('#stop').isVisible());
+  assert.ok(await page.locator('#cancel').isVisible());
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  await page.screenshot({ path: `${SHOTS}/dropdown-recording.png` });
+  await page.click('#stop');
+  assert.deepEqual((await calls(page, 'finish_record'))[0][1], { keep: true });
+  assert.equal((await calls(page, 'stop_listen')).length, 0);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Piece', done: 1, total: 1 }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Done', text: 'Remember to buy milk.' }));
+  await page.waitForSelector('.foot .state:text("Written down")');
+  assert.equal(await page.locator('.answer').innerText(), 'Remember to buy milk.');
+  assert.equal(await page.locator('.asked').innerText(), 'From the microphone');
+});
+
+test('Cancel throws a recording away and goes back to the box', async () => {
+  const page = await recording();
+  await page.click('#cancel');
+  assert.deepEqual((await calls(page, 'finish_record'))[0][1], { keep: false });
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Cancelled. The recording was thrown away.' }));
+  await page.waitForSelector('.card[data-state="rest"]');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Ready');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+});
+
+test('a microphone that will not open says why', async () => {
+  const page = await recording();
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Nothing was recorded. no source' }));
+  await page.waitForSelector('.foot .state:text("Not written down")');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Nothing was recorded. no source');
+});
