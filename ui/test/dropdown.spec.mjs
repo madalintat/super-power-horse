@@ -216,9 +216,9 @@ test('markdown in an answer is formatted, and stays text', async () => {
 const GB = 2 ** 30;
 const SHELF = {
   models: [
-    { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, roles: ['talk'], state: { kind: 'Loaded' }, vision: false, context: 16384 },
-    { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, roles: ['see', 'talk-careful'], state: { kind: 'Unloaded' }, vision: true, context: 16384 },
-    { id: 'lfm3-1.7b', size: 1.2 * GB, roles: ['quick'], state: { kind: 'Unloaded' }, vision: false, context: 32768 },
+    { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 16384 },
+    { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, roles: ['see', 'talk-careful'], state: { kind: 'Unloaded' }, inputs: ['image'], context: 16384 },
+    { id: 'lfm3-1.7b', size: 1.2 * GB, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768 },
   ],
   search: [
     { repo: 'ggml-org/gemma-4-E2B-it-GGUF', downloads: 900, vision: true },
@@ -332,4 +332,20 @@ test('under the answer: which model wrote it', async () => {
   await page.press('#q', 'Enter');
   await page.waitForSelector('.card[data-state="answered"]');
   assert.equal(await page.locator('.foot .detail').innerText(), 'lfm3-1.7b');
+});
+
+test('New starts a fresh conversation, the way out of one grown too long', async () => {
+  const page = await open({ ...READY, pieces: [...words('Hi.'), { kind: 'Done' }] });
+  assert.ok(!(await page.locator('#fresh').isVisible()));
+  await page.fill('#q', 'first');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.click('#fresh');
+  assert.equal(await page.locator('.card').getAttribute('data-state'), 'rest');
+  assert.equal(await page.locator('.answer').innerText(), '');
+  assert.ok(await page.evaluate(() => document.activeElement.id === 'q'));
+  await page.fill('#q', 'second');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
+  assert.deepEqual((await calls(page, 'ask'))[1][1].messages, [['user', 'second']]);
 });

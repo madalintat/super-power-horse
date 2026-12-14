@@ -52,16 +52,18 @@ impl Shelf {
 #[derive(Serialize)]
 pub struct Row {
     id: String,
-    /// Bytes on disk, all parts and the vision file included.
+    /// Bytes on disk, all parts and the extra file included.
     size: u64,
     /// What it is chosen for: talk, quick, see...
     roles: Vec<String>,
     state: live::State,
-    vision: bool,
+    /// What it takes besides text, as the engine says: image, audio.
+    inputs: Vec<String>,
+    /// The context it runs with: our setting, else the model's own.
     context: u32,
 }
 
-/// A model's files on disk: all its parts, and its vision file.
+/// A model's files on disk: all its parts, and its extra file (pictures or sound).
 fn size_on_disk(m: &LocalModel) -> u64 {
     let len = |p: &Path| std::fs::metadata(p).map(|x| x.len()).unwrap_or(0);
     let stem = m
@@ -105,9 +107,8 @@ pub async fn models(state: State<'_, Shared>) -> Result<Vec<Row>, String> {
                     .map(|(r, _)| r.clone())
                     .collect(),
                 state: live.map_or(live::State::Unloaded, |l| l.state.clone()),
-                vision: m.mmproj.is_some()
-                    || live.is_some_and(|l| l.inputs.iter().any(|i| i == "image")),
-                context: live.map_or(0, |l| l.context),
+                inputs: live.map_or(vec![], |l| l.inputs.clone()),
+                context: m.ctx.unwrap_or(live.map_or(0, |l| l.context)),
             }
         })
         .collect())

@@ -68,6 +68,23 @@ async function poll() {
   }
   busy('start', false);
   if (was !== 'Ready') shelf.refresh();
+  if (selftest === 'got' && was === 'Starting') {
+    selftest = 'asked';
+    const ids = (await invoke('models')).map(m => m.id).join(' ');
+    invoke('selftest_step', { step: `models ${ids}` });
+    setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+  }
+  if (selftest?.startsWith('get:')) {
+    const repo = selftest.slice(4);
+    selftest = `getting:${repo}`;
+    shelf.get(repo);
+  }
+  if (selftest?.startsWith('load:')) {
+    const id = selftest.slice(5);
+    selftest = `loading:${id}`;
+    shelf.show();
+    setTimeout(() => invoke('load', { id }), 1500);
+  }
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
@@ -149,7 +166,36 @@ $('.ask').addEventListener('submit', e => {
   send(q);
 });
 
-const shelf = setupModels({ invoke, Channel, busy, foot });
+// a fresh conversation: also the way out of one grown too long for the model
+$('#fresh').addEventListener('click', () => {
+  messages = [];
+  answer.textContent = '';
+  asked.textContent = '';
+  show('rest');
+  foot('Ready', 'Ask anything');
+  input.focus();
+});
+
+const shelf = setupModels({
+  invoke, Channel, busy, foot,
+  // the end-to-end check (HORSE_SELFTEST=load:<id>): load a real model, see it arrive, quit
+  onChange: (id, state) => {
+    if (selftest !== `loading:${id}`) return;
+    invoke('selftest_step', { step: `state ${state.kind}` });
+    if (state.kind === 'Loaded') {
+      selftest = 'loaded';
+      setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
+    }
+  },
+  // HORSE_SELFTEST=get:<repo>: download it for real, then list the models once the engine is back
+  onFetch: (repo, ev) => {
+    if (selftest !== `getting:${repo}`) return;
+    if (ev.kind === 'Progress') return;
+    invoke('selftest_step', { step: `fetch ${ev.kind} ${ev.text || ''}` });
+    selftest = ev.kind === 'Done' ? 'got' : 'asked';
+    if (ev.kind !== 'Done') setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+  },
+});
 $('#models').addEventListener('click', () => {
   if (card.dataset.view === 'models') {
     shelf.hide();

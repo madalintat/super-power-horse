@@ -1,7 +1,7 @@
 #!/bin/sh
 # Asks a real question through the dropdown in an invisible headless sway, then
 # quits from the tray's Quit path and checks no engine is left behind.
-# usage: tools/check-end-to-end.sh <horse binary> <screenshot dir> [question]
+# usage: tools/check-end-to-end.sh <horse binary> <screenshot dir> [question] [model id for Ask]
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); Q=${3:-Why is the sky orange at sunset? Two sentences.}
 mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
@@ -11,7 +11,8 @@ export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_
 unset WAYLAND_DISPLAY DISPLAY
 # its own settings, so it never fights a real horse for the port
 mkdir -p "$T/config/super-power-horse"
-printf '{"gateway_port": %d, "key": "horse-check"}' $((20000 + $$ % 20000)) > "$T/config/super-power-horse/config.json"
+TALK=${4:+, \"aliases\": {\"talk\": \"$4\"\}}
+printf '{"gateway_port": %d, "key": "horse-check"%s}' $((20000 + $$ % 20000)) "$TALK" > "$T/config/super-power-horse/config.json"
 export XDG_CONFIG_HOME="$T/config"
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT

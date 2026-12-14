@@ -110,3 +110,5 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .act:disabled { color: var(--color-ink-3); cursor: default; }
 .note { padding: var(--s4); color: var(--color-ink-3); font-size: 14px; }
 .card[data-state="asking"] #models { display: none; }
+#fresh { display: none; }
+.card[data-state="answered"][data-view="ask"] #fresh { display: inline-block; }

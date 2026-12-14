@@ -3,6 +3,7 @@
 
 const ROLE = { talk: 'Ask', 'talk-careful': 'Careful', quick: 'Quick', see: 'Pictures' };
 const FIT = { Fast: 'Fast on your card', Slower: 'Slower, from memory', TooBig: 'Too big for this computer' };
+const INPUT = { image: 'reads pictures', audio: 'hears speech' };
 const gb = b => `${(b / 2 ** 30).toFixed(1)} GB`;
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -17,7 +18,7 @@ const button = (label, on) => {
   return b;
 };
 
-export function setupModels({ invoke, Channel, busy, foot }) {
+export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, onFetch = () => {} }) {
   const $ = s => document.querySelector(s);
   const card = $('.card'), rows = $('.rows'), more = $('#more'), title = $('.shelf-title'), find = $('#find');
   let mine = [], found = [], plans = {}, fetching = null, open = null;
@@ -41,7 +42,7 @@ export function setupModels({ invoke, Channel, busy, foot }) {
     top.setAttribute('aria-expanded', String(open === m.id));
     top.append(el('span', 'name', m.id), el('span', 'live', liveText(m.state)));
     top.addEventListener('click', () => { open = open === m.id ? null : m.id; draw(); });
-    const meta = el('p', 'meta', [gb(m.size), m.vision && 'reads pictures', m.context && `${Math.round(m.context / 1024)}K context`].filter(Boolean).join(' · '));
+    const meta = el('p', 'meta', [gb(m.size), ...m.inputs.map(i => INPUT[i]).filter(Boolean), m.context && `${Math.round(m.context / 1024)}K context`].filter(Boolean).join(' · '));
     const roles = el('p', 'roles');
     Object.keys(ROLE).filter(r => m.roles.includes(r)).forEach(r => roles.append(el('span', 'role', ROLE[r])));
     const bar = el('div', 'bar');
@@ -65,6 +66,7 @@ export function setupModels({ invoke, Channel, busy, foot }) {
   }
 
   function change({ id, state }) {
+    onChange(id, state);
     const m = mine.find(x => x.id === id);
     if (!m) return;
     m.state = state;
@@ -108,6 +110,7 @@ export function setupModels({ invoke, Channel, busy, foot }) {
     fetching = { repo, kind: 'Progress', done: 0, total: plans[repo]?.size || 0, text: 'Starting' };
     busy('fetch', true);
     on.onmessage = ev => {
+      onFetch(repo, ev);
       const name = repo.split('/')[1];
       if (ev.kind === 'Progress') {
         fetching = { repo, kind: 'Progress', done: ev.done, total: ev.total, text: `${gb(ev.done).replace(' GB', '')} of ${gb(ev.total)}` };
@@ -176,5 +179,6 @@ export function setupModels({ invoke, Channel, busy, foot }) {
     show() { card.dataset.view = 'models'; $('#models').textContent = 'Ask'; mode = 'mine'; refresh(); },
     hide() { card.dataset.view = 'ask'; $('#models').textContent = 'Models'; },
     refresh() { if (card.dataset.view === 'models') refresh(); },
+    get(repo) { mode = 'more'; card.dataset.view = 'models'; getModel(repo); },
   };
 }

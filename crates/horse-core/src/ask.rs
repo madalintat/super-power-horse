@@ -15,12 +15,36 @@ pub enum Piece {
 }
 
 /// One line of an OpenAI-style event stream.
+pub const FULL: &str = "The conversation is too long for this model. Start a new one.";
+
+/// An engine error object (`{"message", "type"}`) in plain words.
+fn engine_error(e: &serde_json::Value) -> Option<String> {
+    let msg = e["message"].as_str()?;
+    Some(
+        if e["type"] == "exceed_context_size_error" || msg.contains("exceeds the available context")
+        {
+            FULL.into()
+        } else {
+            format!("The model stopped: {msg}")
+        },
+    )
+}
+
 pub fn parse_sse_line(line: &str) -> Option<Piece> {
+    if let Some(e) = line.strip_prefix("error:") {
+        let v = serde_json::from_str(e.trim()).unwrap_or_default();
+        return Some(Piece::Failed(
+            engine_error(&v).unwrap_or("The model stopped with an error.".into()),
+        ));
+    }
     let data = line.strip_prefix("data:")?.trim();
     if data == "[DONE]" {
         return Some(Piece::Done);
     }
     let v: serde_json::Value = serde_json::from_str(data).ok()?;
+    if let Some(e) = engine_error(&v["error"]) {
+        return Some(Piece::Failed(e));
+    }
     let delta = &v["choices"][0]["delta"];
     match delta["content"].as_str() {
         Some(t) if !t.is_empty() => Some(Piece::Words(t.to_string())),
@@ -91,9 +115,7 @@ pub fn ask(
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
                 let v: serde_json::Value = r.into_json().unwrap_or_default();
-                let msg = v["error"]["message"]
-                    .as_str()
-                    .map(String::from)
+                let msg = engine_error(&v["error"])
                     .unwrap_or(format!("The engine answered with an error ({code})."));
                 return on(Piece::Failed(msg));
             }
@@ -107,7 +129,7 @@ pub fn ask(
                 return on(Piece::Failed("The answer was cut off.".into()));
             };
             match parse_sse_line(&line) {
-                Some(Piece::Done) => return on(Piece::Done),
+                Some(p @ (Piece::Done | Piece::Failed(_))) => return on(p),
                 Some(p) => on(p),
                 None => {}
             }
@@ -143,6 +165,22 @@ mod tests {
         let l = r#"data: {"choices":[{"delta":{"role":"assistant","content":null}}]}"#;
         assert_eq!(parse_sse_line(l), None);
         assert_eq!(parse_sse_line(""), None);
+    }
+
+    #[test]
+    fn an_error_in_the_middle_of_an_answer_is_a_failure() {
+        let l = r#"error: {"code":500,"message":"Model crashed","type":"server_error"}"#;
+        assert_eq!(
+            parse_sse_line(l),
+            Some(Piece::Failed("The model stopped: Model crashed".into()))
+        );
+        let l = r#"data: {"error":{"code":500,"message":"Model crashed"}}"#;
+        assert_eq!(
+            parse_sse_line(l),
+            Some(Piece::Failed("The model stopped: Model crashed".into()))
+        );
+        let l = r#"error: {"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}"#;
+        assert_eq!(parse_sse_line(l), Some(Piece::Failed(FULL.into())));
     }
 
     /// A fake gateway: streams `n` word chunks 100 ms apart, then [DONE].
