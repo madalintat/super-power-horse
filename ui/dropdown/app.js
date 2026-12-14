@@ -1,0 +1,180 @@
+// The dropdown: one box; the answer is written onto the sheet while the horse runs.
+import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
+
+const { invoke, Channel } = window.__TAURI__.core;
+const $ = s => document.querySelector(s);
+const card = $('.card'), input = $('#q'), asked = $('.asked'), answer = $('.answer');
+const horse = $('svg.horse'), stateEl = $('.state'), detailEl = $('.detail');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+let status = { kind: 'Starting', text: '' };
+let pending = null;          // a question asked before the engine was ready
+let messages = [];           // the conversation, as [role, text]
+let current = null;          // { stopped } for the answer being written
+const MAX_TURNS = 10;
+
+/* the horse: ink and still at rest, pen blue and running at work */
+horse.setAttribute('viewBox', HORSE_VIEWBOX);
+const path = horse.querySelector('path');
+let frame = 0, working = false, timer = null;
+function setWorking(on) {
+  working = on;
+  horse.setAttribute('class', on ? 'horse work' : 'horse rest');
+  clearInterval(timer);
+  if (on && !reduce) {
+    timer = setInterval(() => path.setAttribute('d', HORSE[GALLOP[frame++ % GALLOP.length]]), 85);
+  } else {
+    path.setAttribute('d', HORSE[on ? '7' : STILL]);
+  }
+}
+setWorking(false);
+
+function foot(state, detail = '') {
+  stateEl.textContent = state;
+  detailEl.textContent = detail;
+}
+
+function show(s) {
+  card.dataset.state = s;
+}
+
+/* the engine's state */
+async function poll() {
+  try { status = await invoke('status'); } catch { status = { kind: 'Failed', text: 'The app is not answering.' }; }
+  if (card.dataset.state === 'asking') return setTimeout(poll, 2000);
+  if (status.kind === 'Starting') {
+    setWorking(true);
+    foot('Getting ready', pending ? 'Your question goes in as soon as it is' : status.text);
+    return setTimeout(poll, 400);
+  }
+  if (status.kind === 'Failed') {
+    setWorking(false);
+    foot('Could not start', status.text);
+    return setTimeout(poll, 2000);
+  }
+  if (pending) {
+    const q = pending;
+    pending = null;
+    send(q);
+  } else if (card.dataset.state === 'rest') {
+    setWorking(false);
+    foot('Ready', 'Ask anything');
+  }
+  setTimeout(poll, 2000);
+}
+
+/* asking */
+function send(q) {
+  messages.push(['user', q]);
+  messages = messages.slice(-MAX_TURNS * 2);
+  asked.textContent = q;
+  answer.textContent = '';
+  show('asking');
+  setWorking(true);
+  foot('Thinking');
+  clearTrace();
+  const me = { stopped: false, words: '' };
+  current = me;
+  const on = new Channel();
+  on.onmessage = piece => {
+    if (me !== current || me.stopped) return;
+    if (piece.kind === 'Thinking') return foot('Thinking');
+    if (piece.kind === 'Words') {
+      foot('Writing');
+      me.words += piece.text;
+      answer.append(document.createTextNode(piece.text));
+      $('.sheet').scrollTop = $('.sheet').scrollHeight;
+      return;
+    }
+    finish(me, piece.kind === 'Failed' ? piece.text : null);
+  };
+  invoke('ask', { messages: messages.slice(), on }).catch(e => finish(me, String(e)));
+}
+
+function finish(me, error) {
+  if (me.done) return;
+  me.done = true;
+  if (me.words) messages.push(['assistant', me.words]);
+  show('answered');
+  setWorking(false);
+  if (error) {
+    foot('Stopped', error);
+  } else {
+    foot(me.stopped ? 'Stopped' : 'Done', 'Enter asks a follow up');
+    const seed = (me.words.length * 7919 + Date.now()) % 100000;
+    localStorage.setItem('horse.trace', String(seed));
+    drawTrace(seed, true);
+  }
+}
+
+$('.ask').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q || card.dataset.state === 'asking') return;
+  input.value = '';
+  if (status.kind !== 'Ready') {
+    pending = q;
+    asked.textContent = q;
+    answer.textContent = '';
+    show('waiting');
+    foot('Getting ready', 'Your question goes in as soon as it is');
+    return;
+  }
+  send(q);
+});
+
+$('#stop').addEventListener('click', () => {
+  if (!current) return;
+  current.stopped = true;
+  invoke('stop');
+  finish(current, null);
+});
+
+/* closing: Esc, or a click anywhere outside the card */
+addEventListener('keydown', e => { if (e.key === 'Escape') invoke('hide_panel'); });
+addEventListener('mousedown', e => { if (!card.contains(e.target)) invoke('hide_panel'); });
+addEventListener('focus', () => input.focus());
+
+/* the trace: each answer leaves its own pen drawing on the sheet */
+const canvas = $('#trace');
+function ctx() {
+  const r = canvas.getBoundingClientRect(), d = devicePixelRatio || 1;
+  canvas.width = r.width * d; canvas.height = r.height * d;
+  const x = canvas.getContext('2d'); x.scale(d, d);
+  return { x, w: r.width, h: r.height };
+}
+function clearTrace() { const { x, w, h } = ctx(); x.clearRect(0, 0, w, h); }
+function rng(seed) { let s = seed * 9301 + 49297; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
+function drawTrace(seed, animate) {
+  const { x, w, h } = ctx();
+  const R = rng(seed), lines = [];
+  for (let i = 0; i < 90; i++) {
+    let px = w * 0.1 + R() * w * 0.8, py = h * 0.1 + R() * h * 0.8;
+    const pts = [[px, py]];
+    for (let k = 0; k < 55; k++) {
+      const a = (Math.sin(px * 0.011 + seed) * Math.cos(py * 0.013 - seed * 0.7) + Math.sin((px + py) * 0.006 + seed * 1.3) * 0.6) * Math.PI;
+      px += Math.cos(a) * 2.2; py += Math.sin(a) * 2.2;
+      if (px < w * 0.06 || px > w * 0.94 || py < h * 0.06 || py > h * 0.94) break;
+      pts.push([px, py]);
+    }
+    lines.push(pts);
+  }
+  x.strokeStyle = css('--color-pen'); x.lineWidth = 0.7; x.globalAlpha = 0.22;
+  let i = 0;
+  const step = () => {
+    for (const end = Math.min(lines.length, i + (animate && !reduce ? 3 : lines.length)); i < end; i++) {
+      x.beginPath(); lines[i].forEach(([a, b], k) => (k ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke();
+    }
+    if (i < lines.length) requestAnimationFrame(step);
+  };
+  step();
+}
+const saved = Number(localStorage.getItem('horse.trace'));
+drawTrace(saved || 1878, false);
+
+/* used by the end-to-end check */
+window.horseAsk = q => { input.value = q; $('.ask').requestSubmit(); };
+
+input.focus();
+poll();

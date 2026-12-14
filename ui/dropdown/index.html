@@ -1,1 +1,35 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Super Power Horse</title></head><body></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Super Power Horse</title>
+<meta name="description" content="Ask your own computer anything; the answer is written onto the sheet while the horse runs.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="card" data-state="rest" aria-label="Super Power Horse">
+  <section class="sheet" aria-live="polite">
+    <canvas id="trace" aria-hidden="true"></canvas>
+    <p class="asked"></p>
+    <p class="answer"></p>
+  </section>
+  <form class="ask" autocomplete="off">
+    <label class="hidden" for="q">Your question</label>
+    <input id="q" type="text" placeholder="What do you want?" spellcheck="false">
+    <div class="picks" role="group" aria-label="What to do with it">
+      <button class="pick" type="button" aria-pressed="true">Ask</button>
+      <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Draw</button>
+      <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Listen</button>
+      <button class="pick" type="button" aria-pressed="false" disabled title="Comes in a later version">Speak</button>
+    </div>
+  </form>
+  <footer class="foot">
+    <svg class="horse rest" aria-hidden="true"><path/></svg>
+    <p class="status"><span class="state">Getting ready</span><span class="detail"></span></p>
+    <button id="stop" class="stop" type="button">Stop</button>
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
