@@ -511,3 +511,17 @@ test('a long list of models scrolls inside a card that is never the whole screen
   assert.ok(rows[0] > rows[1], 'the list scrolls');
   await page.screenshot({ path: `${SHOTS}/dropdown-models-small-screen.png` });
 });
+
+test('a question waiting for the engine is dropped when a picture is asked for instead', async () => {
+  const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
+  await page.fill('#q', 'what is a fox?');
+  await page.press('#q', 'Enter');
+  await page.click('.pick:text("Draw")');
+  await page.fill('#q', 'a red fox asleep in the snow');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'draw'));
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
+  await page.waitForTimeout(1500);
+  assert.equal((await calls(page, 'ask')).length, 0, 'the old question is not sent over the drawing');
+  assert.equal(await page.locator('.asked').innerText(), 'a red fox asleep in the snow');
+});

@@ -143,9 +143,9 @@ pub fn now_stamp() -> String {
     )
 }
 
-/// `<dir>/<now> <first six words>.png`, numbered when that name is taken.
-/// Only letters and digits from the description reach the name.
-pub fn picture_path(dir: &Path, prompt: &str, now: &str) -> PathBuf {
+/// The names a picture can take, first choice first: `<dir>/<now> <first six
+/// words>.png`, then numbered. Only letters and digits from the description.
+fn names(dir: &Path, prompt: &str, now: &str) -> impl Iterator<Item = PathBuf> {
     let words: Vec<String> = prompt
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -157,14 +157,29 @@ pub fn picture_path(dir: &Path, prompt: &str, now: &str) -> PathBuf {
     } else {
         words.join(" ")
     };
-    let base = format!("{now} {words}");
-    (1..)
-        .map(|n| match n {
-            1 => dir.join(format!("{base}.png")),
-            n => dir.join(format!("{base} {n}.png")),
-        })
-        .find(|p| !p.exists())
-        .unwrap()
+    let (dir, base) = (dir.to_path_buf(), format!("{now} {words}"));
+    (1..).map(move |n| match n {
+        1 => dir.join(format!("{base}.png")),
+        n => dir.join(format!("{base} {n}.png")),
+    })
+}
+
+/// Saves the picture under the first free name; a picture already there,
+/// even one saved this same moment by another draw, is never replaced.
+pub fn save_picture(dir: &Path, prompt: &str, now: &str, png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    for p in names(dir, prompt, now).take(1000) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
+            Ok(mut f) => return f.write_all(png).map(|_| p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("too many pictures with this name"))
 }
 
 /// Talks to a running sd-server.
@@ -172,6 +187,14 @@ pub fn picture_path(dir: &Path, prompt: &str, now: &str) -> PathBuf {
 pub struct Client {
     pub port: u16,
     pub key: String,
+}
+
+/// Calls that give up instead of hanging when the engine stops answering.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .build()
 }
 
 impl Client {
@@ -214,7 +237,8 @@ impl Client {
             "output_format": "png",
         });
         let v = self.call(
-            ureq::post(&self.url("/sdcpp/v1/img_gen"))
+            agent()
+                .post(&self.url("/sdcpp/v1/img_gen"))
                 .set("Authorization", &self.auth())
                 .send_json(body),
         )?;
@@ -226,7 +250,8 @@ impl Client {
 
     pub fn poll(&self, id: &str) -> Result<Job, String> {
         let v = self.call(
-            ureq::get(&self.url(&format!("/sdcpp/v1/jobs/{id}")))
+            agent()
+                .get(&self.url(&format!("/sdcpp/v1/jobs/{id}")))
                 .set("Authorization", &self.auth())
                 .call(),
         )?;
@@ -234,7 +259,8 @@ impl Client {
     }
 
     pub fn cancel(&self, id: &str) {
-        let _ = ureq::post(&self.url(&format!("/sdcpp/v1/jobs/{id}/cancel")))
+        let _ = agent()
+            .post(&self.url(&format!("/sdcpp/v1/jobs/{id}/cancel")))
             .set("Authorization", &self.auth())
             .call();
     }
@@ -278,15 +304,19 @@ pub struct Server {
     child: std::process::Child,
     pub client: Client,
     log: PathBuf,
+    /// This engine's own folder (key, log); removed when it stops.
+    dir: PathBuf,
 }
 
 impl Server {
     /// Starts sd-server for `set` on the best card, its key in `dir/key`
     /// (readable only by us) and its output in `dir/draw.log`.
-    pub fn start(bin: &Path, set: &DrawSet, dir: &Path) -> Result<Server, String> {
+    pub fn start(bin: &Path, set: &DrawSet, run: &Path) -> Result<Server, String> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         use std::process::{Command, Stdio};
+        // one folder per process: `horse draw` beside the app never touches the app's key
+        let dir = &run.join(format!("draw-{}", std::process::id()));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let devices = Command::new(bin)
             .arg("--list-devices")
@@ -343,6 +373,7 @@ impl Server {
             child,
             client: Client { port, key },
             log,
+            dir: dir.clone(),
         })
     }
 
@@ -364,10 +395,18 @@ impl Server {
     }
 
     /// Waits until it answers with its key.
-    pub fn wait_ready(&mut self, timeout: std::time::Duration) -> Result<(), String> {
+    /// Waits until it answers with its key; gives up at once when `stop` is set.
+    pub fn wait_ready(
+        &mut self,
+        timeout: std::time::Duration,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
         let start = std::time::Instant::now();
         let url = self.client.url("/sdcpp/v1/capabilities");
         loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Stopped.".into());
+            }
             self.check()?;
             let ok = ureq::get(&url)
                 .set("Authorization", &self.client.auth())
@@ -392,6 +431,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -672,36 +712,84 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_named_by_its_time_and_first_words_and_never_replaces_one() {
+    fn saving_a_picture_never_replaces_one_even_at_the_same_moment() {
         let d = tempfile::tempdir().unwrap();
         let now = "2026-12-14 15-30-02";
-        let p = picture_path(
-            d.path(),
-            "A horse galloping across a beach at sunset, ink drawing",
-            now,
-        );
+        let a = save_picture(d.path(), "a fox", now, b"one").unwrap();
+        let b = save_picture(d.path(), "a fox", now, b"two").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+    }
+
+    fn fake_sd(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("sd-server");
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\n[ \"$1\" = --list-devices ] && exit 0\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn set(d: &Path) -> DrawSet {
+        DrawSet {
+            diffusion: d.join("a.gguf"),
+            llm: d.join("q.gguf"),
+            vae: d.join("vae.safetensors"),
+        }
+    }
+
+    #[test]
+    fn stop_while_the_engine_starts_stops_at_once_and_leaves_no_key() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Server::start(
+            &fake_sd(d.path(), "sleep 30"),
+            &set(d.path()),
+            &d.path().join("run"),
+        )
+        .unwrap();
+        let key = std::fs::read_dir(d.path().join("run"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir())
+            .unwrap()
+            .join("draw.key");
+        assert!(key.exists(), "{}", key.display());
+        let t = std::time::Instant::now();
+        let err = s
+            .wait_ready(Duration::from_secs(20), &AtomicBool::new(true))
+            .unwrap_err();
+        assert_eq!(err, "Stopped.");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        drop(s);
+        assert!(!key.exists(), "the key goes with the engine");
+    }
+
+    #[test]
+    fn a_picture_is_named_by_its_time_and_first_words() {
+        let d = tempfile::tempdir().unwrap();
+        let now = "2026-12-14 15-30-02";
+        let save = |p: &str| save_picture(d.path(), p, now, b"x").unwrap();
         assert_eq!(
-            p,
+            save("A horse galloping across a beach at sunset, ink drawing"),
             d.path()
                 .join("2026-12-14 15-30-02 a horse galloping across a beach.png")
         );
-        std::fs::write(&p, b"x").unwrap();
-        let q = picture_path(
-            d.path(),
-            "A horse galloping across a beach at sunset, ink drawing",
-            now,
-        );
         assert_eq!(
-            q,
+            save("A horse galloping across a beach at sunset, ink drawing"),
             d.path()
                 .join("2026-12-14 15-30-02 a horse galloping across a beach 2.png")
         );
         assert_eq!(
-            picture_path(d.path(), "../../etc/passwd!!", now),
+            save("../../etc/passwd!!"),
             d.path().join("2026-12-14 15-30-02 etc passwd.png")
         );
         assert_eq!(
-            picture_path(d.path(), "   ", now),
+            save("   "),
             d.path().join("2026-12-14 15-30-02 picture.png")
         );
     }

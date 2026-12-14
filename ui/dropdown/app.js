@@ -183,6 +183,7 @@ $('.ask').addEventListener('submit', e => {
   if (!q || card.dataset.state === 'asking' || drawing.active) return;
   if (mode === 'draw') {
     input.value = '';
+    pending = null;  // the newer request wins; never answer over a drawing
     shelf.hide();
     clearTrace();
     return drawing.start(q);

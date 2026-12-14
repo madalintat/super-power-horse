@@ -107,10 +107,14 @@ fn draw_one(
                 total >> 20
             )))
         })?;
+        // shortcut: the 43 MB download itself is not stoppable; Stop takes effect once it is in
+        if stop.load(Ordering::SeqCst) {
+            return Err("Stopped.".into());
+        }
         on(waiting("Starting the drawing engine"));
         let dir = engines::data_root().join("run");
         let mut s = draw::Server::start(&bin, &set, &dir)?;
-        s.wait_ready(Duration::from_secs(120))?;
+        s.wait_ready(Duration::from_secs(120), stop)?;
         *server = Some(s);
     }
     if stop.load(Ordering::SeqCst) {
@@ -144,8 +148,8 @@ fn draw_one(
     )?;
     let dir = pictures_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
-    let path = draw::picture_path(&dir, prompt, &draw::now_stamp());
-    std::fs::write(&path, &png).map_err(|e| format!("Could not save the picture: {e}"))?;
+    let path = draw::save_picture(&dir, prompt, &draw::now_stamp(), &png)
+        .map_err(|e| format!("Could not save the picture: {e}"))?;
     Ok((path, png))
 }
 
