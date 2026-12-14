@@ -34,7 +34,7 @@ fn show_machine() {
     if m.cards.is_empty() {
         println!("Graphics card: none found, models run on the processor");
     }
-    println!("Memory: {}", gb(m.hw.total_ram));
+    println!("Memory: {}", gb(m.ram));
     println!("Class: {}", m.class.as_str());
     let used = machine::foreign_vram(&[]);
     if used > 0 {

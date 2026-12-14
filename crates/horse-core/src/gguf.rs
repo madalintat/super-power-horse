@@ -1,6 +1,6 @@
 // Minimal GGUF metadata reader: parses only the header key/value block (never
-// tensor data) to learn a model's layer count, native context, KV heads, and
-// head dim - enough to estimate KV-cache memory. std only.
+// tensor data). A file it can read is a text model; picture models and
+// projectors lack these keys. std only.
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -174,11 +174,6 @@ pub fn read_info(path: &Path) -> Option<GgufInfo> {
     })
 }
 
-/// Bytes of KV cache per token: K and V, f16 (2 bytes), across all layers/heads.
-pub fn kv_bytes_per_token(info: &GgufInfo) -> u64 {
-    4 * info.n_layers as u64 * info.n_kv_heads as u64 * info.head_dim as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,17 +231,5 @@ mod tests {
         let p = dir.path().join("x.gguf");
         std::fs::write(&p, b"not a gguf file at all").unwrap();
         assert_eq!(read_info(&p), None);
-    }
-
-    #[test]
-    fn kv_bytes_per_token_math() {
-        let info = GgufInfo {
-            n_layers: 4,
-            n_ctx_train: 2048,
-            n_kv_heads: 2,
-            head_dim: 8,
-        };
-        // 4 * 4 * 2 * 8 = 256 bytes/token
-        assert_eq!(kv_bytes_per_token(&info), 256);
     }
 }

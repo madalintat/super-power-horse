@@ -238,15 +238,11 @@ pub fn ensure_llama(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hardware::{GpuKind, Hardware};
     use crate::machine::{Card, MachineClass};
 
     fn machine(cards: Vec<Card>, driver: Option<&str>) -> Machine {
         Machine {
-            hw: Hardware {
-                total_ram: 31 << 30,
-                gpu: GpuKind::Cpu,
-            },
+            ram: 31 << 30,
             cards,
             nvidia_driver: driver.map(String::from),
             class: MachineClass::Gpu4,

@@ -167,7 +167,6 @@ ui/dropdown         the dropdown page: plain HTML, CSS and JS, Rethink Sans bund
 assets/horse        the horse, traced from Muybridge's 1878 photographs
 docs/specs          what it is and why
 docs/plans          how each slice is built
-spikes/             throwaway experiments
 ```
 
 Super Power Horse stands on [llama.cpp](https://github.com/ggml-org/llama.cpp) and, from slice 3, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).

@@ -1,6 +1,5 @@
 //! What this computer has: graphics cards, memory, its class, and how much of
 //! the card other programs already use. Parsers take text so tests use fixtures.
-use crate::hardware::Hardware;
 use std::path::Path;
 use std::process::Command;
 
@@ -46,7 +45,8 @@ impl MachineClass {
 
 #[derive(Debug, Clone)]
 pub struct Machine {
-    pub hw: Hardware,
+    /// Bytes of memory in the computer.
+    pub ram: u64,
     pub cards: Vec<Card>,
     pub nvidia_driver: Option<String>,
     pub class: MachineClass,
@@ -176,8 +176,22 @@ pub fn foreign_vram(own_pids: &[u32]) -> u64 {
     .unwrap_or(0)
 }
 
+/// Total memory from /proc/meminfo, 0 if unreadable.
+/// shortcut: Linux only, add the macOS and Windows ways when those builds start.
+fn total_ram() -> u64 {
+    let txt = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    parse_meminfo(&txt)
+}
+
+fn parse_meminfo(txt: &str) -> u64 {
+    txt.lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024)
+}
+
 pub fn detect() -> Machine {
-    let hw = crate::hardware::detect();
+    let ram = total_ram();
     let nv = run(
         "nvidia-smi",
         &[
@@ -187,9 +201,9 @@ pub fn detect() -> Machine {
     )
     .and_then(|s| parse_nvidia_gpu(&s));
     let cards = cards_from(&read_drm(Path::new("/sys/class/drm")), nv.as_ref());
-    let class = class_for(&cards, hw.total_ram);
+    let class = class_for(&cards, ram);
     Machine {
-        hw,
+        ram,
         cards,
         nvidia_driver: nv.map(|n| n.2),
         class,
@@ -199,6 +213,13 @@ pub fn detect() -> Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_total_memory() {
+        let t = "MemTotal:       32519672 kB\nMemFree:         1000 kB\n";
+        assert_eq!(parse_meminfo(t), 32519672 * 1024);
+        assert_eq!(parse_meminfo("nonsense"), 0);
+    }
     use std::fs;
 
     const GIB: u64 = 1 << 30;
