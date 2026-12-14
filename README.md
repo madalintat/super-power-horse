@@ -14,15 +14,25 @@ Super Power Horse reads your machine, fetches the right engine for it, finds the
 
 ## What works today
 
-Slices 1 and 2 of 9: the engine, the local address, and the dropdown.
+Slices 1 and 2 of 9, and the model half of slice 6: the engine, the local address, the dropdown, and your models in it.
 
 <img src="docs/design/screens/dropdown-card.png" width="344" align="right" alt="The dropdown after a real answer from a local model: the question, the answer, the pen trace, and the horse standing still">
 
-**The dropdown.** Run `horse` and the horse appears in your bar. Click it, or run `horse toggle` from a hotkey, and a sheet drops under the bar. Type, press Enter, and the answer is written onto the sheet while the horse gallops in the bar and on the page. When it is done the horse stands still and the answer leaves its own pen trace. Esc or a click anywhere else puts the sheet away; the answer keeps coming while it is hidden.
+**The dropdown.** Run `horse` and the horse appears in your bar (on Omarchy it sits in the bar itself, as a widget). Click it, or run `horse toggle` from a hotkey, and a sheet drops under the bar. Type, press Enter, and the answer is written onto the sheet while the horse gallops in the bar and on the page. When it is done the horse stands still and the answer leaves its own pen trace. Esc or a click anywhere else puts the sheet away; the answer keeps coming while it is hidden.
 
 The screenshot is the real thing: a 15B model on a 4 GB laptop card, taken by the end-to-end check.
 
-Ask a question before the engine is ready and it waits for it, it never fails. Quit from the tray stops the engine too.
+Answers come formatted: bold, lists, headings and code, built as text so nothing a model writes can run on the page. Under each answer is the name of the model that wrote it. **New** starts a fresh conversation.
+
+Ask a question before the engine is ready and it waits for it, it never fails. Quit, from the tray, the bar or `horse quit`, stops the engine too.
+
+<br clear="right">
+
+<img src="docs/design/screens/dropdown-models-card.png" width="344" align="right" alt="The Models view with the real models of a 4 GB laptop: sizes, context, what each reads, which is used for Ask and Quick, and which is on the card">
+
+**Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
+
+**Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
 
 <br clear="right">
 
@@ -74,6 +84,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 | `horse models` | The models here and the names you can call them by |
 | `horse key` | The key other apps need |
 | `horse serve` | Runs everything at `http://127.0.0.1:4321/v1` until Ctrl-C |
+| `horse quit` | Stops the running horse and its engine |
 
 ## Use it from any app
 
@@ -121,7 +132,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 
 - **Local.** Everything listens on `127.0.0.1` only. Nothing leaves the computer except downloads you start.
 - **Locked.** The address needs your key. The engine behind it has its own secret, so nothing on the machine can go around it.
-- **Verified.** Engines are checked against GitHub's published sha256 before they run. A damaged download is deleted.
+- **Verified.** Engines are checked against GitHub's published sha256 before they run, models against Hugging Face's. A damaged download is deleted, and a file you already have is never replaced.
 - **Tidy.** Stop horse, and the engine stops with it, even if horse is killed outright.
 - **Yours.** Your existing llama.cpp setup is read, never changed.
 
@@ -134,7 +145,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | | 3. Draw | Pictures with stable-diffusion.cpp, hatched in as they form |
 | | 4. Listen | Recordings and the microphone into words |
 | | 5. The full app | Every conversation, picture and recording as a sheet |
-| | 6. First run | Starter packs per machine, verified model downloads |
+| ½ | 6. First run | Verified model downloads, sized for the machine: done. Starter packs: next |
 | | 7. Speak | Text read aloud |
 | | 8. Connect | Anthropic-style API and one-click setup for coding agents and editors |
 | | 9. Packages | AUR, AppImage, KDE, Sway and GNOME |
@@ -152,19 +163,22 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 95 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown page, in a real browser
+cargo test --workspace                          # 96 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown page, 23 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
+tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
+tools/check-models.sh target/debug/horse /tmp/shots get:<repo> <id>  # a real download, then the restart
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ```
-crates/horse-core   machine, models, engines, router, gateway, config
-crates/horse        the horse app and command: tray, panel, engine thread
+crates/horse-core   machine, models, engines, router, gateway, config, live, hub
+crates/horse        the horse app and command: tray, panel, engine thread, shelf
 ui/dropdown         the dropdown page: plain HTML, CSS and JS, Rethink Sans bundled
 assets/horse        the horse, traced from Muybridge's 1878 photographs
+desktop/omarchy     the horse as an Omarchy bar widget
 docs/specs          what it is and why
 docs/plans          how each slice is built
 ```
