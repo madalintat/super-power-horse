@@ -10,6 +10,8 @@ pub enum Cmd {
     Machine,
     Models,
     Key,
+    /// Setup for other tools, all of them or the one named.
+    Connect(Option<String>),
     Serve,
     /// Draw a picture from this description.
     Draw(String),
@@ -32,6 +34,8 @@ pub const USAGE: &str = "Usage: horse [command]
   machine   what this computer has
   models    the models here and their names
   key       the key other apps need
+  connect   how to set up Claude Code style tools, opencode, Zed or any OpenAI app;
+            connect T shows just tool T (claude, opencode, zed, openai)
   serve     run the models without the app, until Ctrl-C
   draw ...  draw a picture of what you describe, into Pictures
   listen F  write down the words spoken in recording F (sound or video)
@@ -47,6 +51,11 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
         Some("models") => Ok(Cmd::Models),
         Some("key") => Ok(Cmd::Key),
         Some("serve") => Ok(Cmd::Serve),
+        Some("connect") => match &args[2..] {
+            [] => Ok(Cmd::Connect(None)),
+            [t] => Ok(Cmd::Connect(Some(t.clone()))),
+            _ => Err("Name one tool at a time: horse connect zed".into()),
+        },
         Some("draw") => match args[2..].join(" ").trim() {
             "" => Err("Say what to draw: horse draw a red fox asleep in the snow".into()),
             d => Ok(Cmd::Draw(d.to_string())),
@@ -159,6 +168,16 @@ mod tests {
                 out: None
             })
         );
+    }
+    #[test]
+    fn connect_takes_maybe_a_tool() {
+        assert_eq!(parse(&args(&["connect"])), Ok(Cmd::Connect(None)));
+        assert_eq!(
+            parse(&args(&["connect", "zed"])),
+            Ok(Cmd::Connect(Some("zed".into())))
+        );
+        assert!(parse(&args(&["connect", "zed", "vim"])).is_err());
+        assert!(USAGE.contains("connect"));
     }
     #[test]
     fn a_typo_is_an_error_that_lists_the_commands() {

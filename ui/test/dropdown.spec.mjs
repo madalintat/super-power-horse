@@ -45,7 +45,8 @@ async function open(script) {
       if (args && args.on) window.__ch[cmd] = args.on;
       // replies are plain data (they cross into the page as JSON):
       // { error } throws, and `plan` is looked up by repo
-      let r = (s.replies || {})[cmd];
+      // window.__replies changes a reply while the test runs
+      let r = cmd in (window.__replies || {}) ? window.__replies[cmd] : (s.replies || {})[cmd];
       if (cmd === 'plan' && r) r = r[args.repo];
       if (r && r.error) throw r.error;
       return r ?? null;
@@ -818,4 +819,117 @@ test('All sheets opens the full app, quietly, when nothing is being made', async
   await page.waitForSelector('.card[data-state="answered"]');
   await page.click('button#sheets');
   assert.equal((await calls(page, 'open_sheets')).length, 1);
+});
+
+/* first run: no model to talk to yet */
+const APACHE = 'Apache 2.0: free for any use, at home or at work.';
+const FIRST = {
+  can: 'This computer can talk, read pictures, listen, speak and draw, on its NVIDIA RTX A1000 Laptop GPU (4 GB).',
+  found: [{ path: '/home/x/Downloads', label: '~/Downloads', models: ['gemma-4-E2B-it-Q4_0', 'Qwen3-4B-Q4_K_M'] }],
+  starter: {
+    size: 36.6 * GB, left: 36.6 * GB,
+    models: [
+      { name: 'MiniCPM 5', does: 'Answers, writes and explains. The everyday model.', licence: APACHE, size: 8.5 * GB },
+      { name: 'LFM3 1.7B', does: 'Short answers, at once.', licence: 'LFM Open License: free, unless your company earns 10 million dollars a year or more.', size: 1.7 * GB },
+      { name: 'Kokoro', does: 'Reads text aloud.', licence: APACHE, size: 0.25 * GB },
+    ],
+  },
+  talk: { size: 1.7 * GB, left: 1.7 * GB, models: [{ name: 'LFM3 1.7B', does: 'Short answers, at once.', licence: 'LFM Open License: free, unless your company earns 10 million dollars a year or more.', size: 1.7 * GB }] },
+};
+const NO_MODELS = { status: [{ kind: 'Failed', text: 'No models found in /home/x/models.' }], pieces: [], replies: { first_run: FIRST } };
+
+async function openFirst(script = NO_MODELS) {
+  const page = await open(script);
+  await page.waitForSelector('.card[data-view="first"]');
+  return page;
+}
+
+test('with no model to talk to, the card is the first-run sheet: what it can do, sizes, time, licences', async () => {
+  const page = await openFirst();
+  assert.equal(await page.locator('.first .can').innerText(), FIRST.can);
+  assert.ok(!(await page.locator('#q').isVisible()));
+  assert.equal(await page.locator('#starter .label').innerText(), 'Get the starter pack');
+  assert.match(await page.locator('#starter .cost').innerText(), /^36\.6 GB, about \d+ minutes$/);
+  assert.equal(await page.locator('#talk-only .label').innerText(), 'Just talk for now');
+  assert.match(await page.locator('#talk-only .cost').innerText(), /^1\.7 GB, about \d+ minutes?$/);
+  const lic = await page.locator('.first .licences li').allInnerTexts();
+  assert.deepEqual(lic, [
+    `MiniCPM 5, Kokoro: ${APACHE}`,
+    'LFM3 1.7B: LFM Open License: free, unless your company earns 10 million dollars a year or more.',
+  ]);
+  assert.equal(await page.locator('.foot .state').innerText(), 'No models yet');
+  assert.ok(await page.evaluate(() => document.activeElement.id === 'starter'));
+  await page.screenshot({ path: `${SHOTS}/dropdown-first-run.png` });
+});
+
+test('models found elsewhere are offered with no download', async () => {
+  const page = await openFirst();
+  const found = page.locator('.first .found li');
+  assert.equal(await found.locator('.name').innerText(), '~/Downloads');
+  assert.equal(await found.locator('.meta').innerText(), 'Ready to use, no download: gemma-4-E2B-it-Q4_0, Qwen3-4B-Q4_K_M');
+  await found.locator('button:text("Use these")').click();
+  assert.deepEqual((await calls(page, 'use_folder'))[0][1], { path: '/home/x/Downloads' });
+});
+
+test('get the starter pack: progress in the card, then the box once the models are in', async () => {
+  const page = await openFirst();
+  await page.click('#starter');
+  assert.equal((await calls(page, 'get_pack'))[0][1].which, 'starter');
+  await page.evaluate(() => window.__ch.get_pack.onmessage({ kind: 'Progress', done: 12 * 2 ** 30, total: 36.6 * 2 ** 30 }));
+  assert.match(await page.locator('.first .doing').innerText(), /^12\.0 of 36\.6 GB/);
+  assert.equal(await page.locator('.first .bar').evaluate(b => b.style.getPropertyValue('--done')), String(12 / 36.6));
+  assert.ok(await page.locator('.first button:text("Stop")').isVisible());
+  assert.ok(!(await page.locator('#starter').isVisible()));
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  assert.match(await page.locator('.foot .detail').innerText(), /^The starter pack, 12\.0 of 36\.6 GB/);
+  assert.ok(!(await page.locator('.first .found').isVisible()));
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${SHOTS}/dropdown-first-run-getting.png` });
+  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'Adding the new model' }; window.__ch.get_pack.onmessage({ kind: 'Done' }); });
+  assert.equal(await page.locator('.first .doing').innerText(), 'Downloaded and checked. Starting the models…');
+  await page.evaluate(() => { window.__replies = { first_run: null }; window.__status = { kind: 'Ready' }; });
+  await page.waitForSelector('.card[data-view="ask"] .foot .state:text("Ready")');
+  assert.ok(await page.locator('#q').isVisible());
+});
+
+test('the models downloaded but not starting says why, and the buttons come back', async () => {
+  const page = await openFirst();
+  await page.click('#starter');
+  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'Adding the new model' }; window.__ch.get_pack.onmessage({ kind: 'Done' }); });
+  await page.evaluate(() => { window.__status = { kind: 'Failed', text: 'The graphics card is too full.' }; });
+  await page.waitForSelector('.first .doing:text("Could not start the models: The graphics card is too full.")');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Could not start');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+  assert.ok(await page.locator('#starter').isVisible());
+});
+
+test('Stop ends the download, and the next try carries on', async () => {
+  const page = await openFirst();
+  await page.click('#talk-only');
+  assert.equal((await calls(page, 'get_pack'))[0][1].which, 'talk');
+  await page.evaluate(() => window.__ch.get_pack.onmessage({ kind: 'Progress', done: 0.5 * 2 ** 30, total: 1.7 * 2 ** 30 }));
+  await page.click('.first button:text("Stop")');
+  assert.equal((await calls(page, 'stop_download')).length, 1);
+  await page.evaluate(f => { window.__replies = { first_run: { ...f, talk: { ...f.talk, left: 1.2 * 2 ** 30 } } }; }, FIRST);
+  await page.evaluate(() => window.__ch.get_pack.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await page.waitForSelector('#talk-only .cost:text("1.2 GB left")');
+  assert.equal(await page.locator('.first .doing').innerText(), 'Stopped. It carries on from where it stopped.');
+  assert.ok(await page.locator('#starter').isVisible());
+});
+
+test('a failed download says why', async () => {
+  const page = await openFirst();
+  await page.click('#starter');
+  await page.evaluate(() => window.__ch.get_pack.onmessage({ kind: 'Failed', text: 'The download of x.gguf was damaged. Try again.' }));
+  await page.waitForSelector('.first .doing:text("The download of x.gguf was damaged. Try again.")');
+});
+
+test('first run by keyboard: the starter pack has focus, Tab reaches just talk, Enter starts it, Esc closes', async () => {
+  const page = await openFirst();
+  await page.keyboard.press('Tab');
+  assert.ok(await page.evaluate(() => document.activeElement.id === 'talk-only'));
+  await page.keyboard.press('Enter');
+  assert.equal((await calls(page, 'get_pack'))[0][1].which, 'talk');
+  await page.keyboard.press('Escape');
+  assert.equal((await calls(page, 'hide_panel')).length, 1);
 });

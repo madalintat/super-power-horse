@@ -1,5 +1,6 @@
 //! The one local address other apps use. OpenAI-style chat, friendly model
 //! names (`talk`, `quick`...), a key, loopback only. Answers stream through.
+use crate::anthropic;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -29,6 +30,9 @@ pub struct Routes {
     pub ids: Vec<String>,
     pub upstream: u16,
     pub upstream_key: String,
+    /// llama-tts, and where its voice lives; no tts means no speech here.
+    pub tts: std::path::PathBuf,
+    pub models_dir: std::path::PathBuf,
 }
 
 pub fn new_key() -> String {
@@ -122,6 +126,19 @@ fn without_field(body: &[u8], boundary: &str, name: &str) -> (Option<String>, Ve
     (value, out)
 }
 
+/// The request body as a JSON object.
+fn read_json(req: &mut Request) -> Result<Value, &'static str> {
+    let mut body = String::new();
+    req.as_reader()
+        .take(MAX_BODY)
+        .read_to_string(&mut body)
+        .map_err(|_| "The request could not be read.")?;
+    match serde_json::from_str(&body) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        _ => Err("The request is not valid JSON."),
+    }
+}
+
 impl Routes {
     /// Which model a request means: nothing means `talk`, an alias means its
     /// model, a model id means itself.
@@ -174,38 +191,16 @@ impl Gateway {
     }
 
     fn chat(&self, mut req: Request) {
-        let mut body = String::new();
-        if req
-            .as_reader()
-            .take(MAX_BODY)
-            .read_to_string(&mut body)
-            .is_err()
-        {
-            let _ = req.respond(error(400, "The request could not be read."));
-            return;
-        }
-        let mut v: Value = match serde_json::from_str(&body) {
-            Ok(v @ Value::Object(_)) => v,
-            _ => {
-                let _ = req.respond(error(400, "The request is not valid JSON."));
+        let mut v = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(error(400, msg));
                 return;
             }
         };
-        let asked = v
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if NO_THINKING.contains(&asked.as_str()) && v.get("chat_template_kwargs").is_none() {
-            v["chat_template_kwargs"] = json!({"enable_thinking": false});
-        }
-        match self.resolve(v.get("model").and_then(Value::as_str)) {
-            Ok(id) => v["model"] = json!(id),
-            Err(msg) => {
-                let _ = req.respond(error(404, &msg));
-                return;
-            }
+        if let Err(msg) = self.to_engine(&mut v) {
+            let _ = req.respond(error(404, &msg));
+            return;
         }
         self.forward(
             req,
@@ -215,9 +210,129 @@ impl Gateway {
         );
     }
 
-    /// Sends the request on to the engine with the engine's own key, and the
-    /// answer back as it comes.
-    fn forward(&self, req: Request, path: &str, ctype: &str, body: Vec<u8>) {
+    /// A chat request as the engine needs it: the model id for the asked
+    /// name, and no thinking phase for names meant for instant answers.
+    fn to_engine(&self, v: &mut Value) -> Result<(), String> {
+        let asked = v["model"].as_str().unwrap_or("").trim().to_string();
+        if NO_THINKING.contains(&asked.as_str()) && v.get("chat_template_kwargs").is_none() {
+            v["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        v["model"] = json!(self.resolve(Some(&asked))?);
+        Ok(())
+    }
+
+    /// Anthropic's Messages API, translated to the engine's chat and back.
+    fn messages(&self, mut req: Request) {
+        let fail = |req: Request, status, kind, msg: &str| {
+            let _ = req.respond(json_reply(status, &anthropic::error(kind, msg)));
+        };
+        let v = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => return fail(req, 400, "invalid_request_error", msg),
+        };
+        let mut body = match anthropic::to_openai(&v) {
+            Ok(b) => b,
+            Err(msg) => return fail(req, 400, "invalid_request_error", &msg),
+        };
+        let asked = match v["model"].as_str().map(str::trim) {
+            Some(m) if !m.is_empty() => m.to_string(),
+            _ => "talk".to_string(),
+        };
+        // tools send Claude model names; anything not known here means talk
+        if self.resolve(Some(&asked)).is_err() {
+            body["model"] = json!("talk");
+        }
+        if let Err(msg) = self.to_engine(&mut body) {
+            return fail(req, 404, "not_found_error", &msg);
+        }
+        let up = match self.send(
+            "/v1/chat/completions",
+            "application/json",
+            &body.to_string().into_bytes(),
+        ) {
+            Ok(r) => r,
+            Err(msg) => return fail(req, 502, "api_error", &msg),
+        };
+        if up.status() >= 400 {
+            let status = up.status();
+            let text = up.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|e| e["error"]["message"].as_str().map(String::from))
+                .unwrap_or(text);
+            return fail(req, status, "api_error", &msg);
+        }
+        if v["stream"] == true {
+            let events = anthropic::events(up.into_reader(), &asked);
+            let _ = stream_reply(req, 200, "text/event-stream", events);
+            return;
+        }
+        match up.into_json::<Value>() {
+            Ok(res) => {
+                let _ = req.respond(json_reply(200, &anthropic::from_openai(&res, &asked)));
+            }
+            Err(e) => fail(
+                req,
+                502,
+                "api_error",
+                &format!("The engine's answer was not readable: {e}"),
+            ),
+        }
+    }
+
+    /// Words to a WAV with the voice, on the processor.
+    /// shortcut: one voice, always WAV, whatever `voice` and `response_format` ask;
+    /// map them once there is more than one voice or an encoder.
+    fn speech(&self, mut req: Request) {
+        let v = match read_json(&mut req) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(error(400, msg));
+                return;
+            }
+        };
+        let Some(text) = v["input"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+            let _ = req.respond(error(400, "Give the words to say in \"input\"."));
+            return;
+        };
+        // OpenAI's own limit; longer text would hold the processor for minutes
+        if text.chars().count() > 4096 {
+            let _ = req.respond(error(
+                413,
+                "That is too much to say at once: 4096 characters at most.",
+            ));
+            return;
+        }
+        let (tts, models_dir) = {
+            let r = self.routes.read().unwrap();
+            (r.tts.clone(), r.models_dir.clone())
+        };
+        if tts.as_os_str().is_empty() {
+            let _ = req.respond(error(
+                503,
+                "Speech is not ready yet. Try again in a moment.",
+            ));
+            return;
+        }
+        // one at a time: each run takes the whole processor
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // fetched on first use, like the panel's Speak
+        let made = crate::speak::ensure_voice(&models_dir, &mut |_, _| {}).and_then(|voice| {
+            let scratch = crate::listen::Scratch::new()?;
+            let wav = scratch.path().join("speech.wav");
+            crate::speak::synthesize(&tts, &voice, text, &wav)?;
+            std::fs::read(&wav).map_err(|e| e.to_string())
+        });
+        let _ = match made {
+            Ok(wav) => req
+                .respond(Response::from_data(wav).with_header(header("Content-Type", "audio/wav"))),
+            Err(msg) => req.respond(error(500, &msg)),
+        };
+    }
+
+    /// Sends a request to the engine with the engine's own key.
+    fn send(&self, path: &str, ctype: &str, body: &[u8]) -> Result<ureq::Response, String> {
         let (upstream, upstream_key) = {
             let r = self.routes.read().unwrap();
             (r.upstream, r.upstream_key.clone())
@@ -230,11 +345,19 @@ impl Gateway {
             .post(&url)
             .set("Authorization", &format!("Bearer {upstream_key}"))
             .set("Content-Type", ctype)
-            .send_bytes(&body);
-        let upstream = match res {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => {
-                let _ = req.respond(error(502, &format!("The engine did not answer: {e}")));
+            .send_bytes(body);
+        match res {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => Ok(r),
+            Err(e) => Err(format!("The engine did not answer: {e}")),
+        }
+    }
+
+    /// Sends the request on to the engine, and the answer back as it comes.
+    fn forward(&self, req: Request, path: &str, ctype: &str, body: Vec<u8>) {
+        let upstream = match self.send(path, ctype, &body) {
+            Ok(r) => r,
+            Err(msg) => {
+                let _ = req.respond(error(502, &msg));
                 return;
             }
         };
@@ -300,10 +423,12 @@ impl Gateway {
             return;
         }
         if !self.authorized(&req) {
-            let _ = req.respond(error(
-                401,
-                "This address needs the key shown by `horse key`.",
-            ));
+            let msg = "This address needs the key shown by `horse key`.";
+            let _ = req.respond(if path == "/v1/messages" {
+                json_reply(401, &anthropic::error("authentication_error", msg))
+            } else {
+                error(401, msg)
+            });
             return;
         }
         match (req.method(), path.as_str()) {
@@ -312,6 +437,8 @@ impl Gateway {
             }
             (Method::Post, "/v1/chat/completions") => self.chat(req),
             (Method::Post, "/v1/audio/transcriptions") => self.transcribe(req),
+            (Method::Post, "/v1/messages") => self.messages(req),
+            (Method::Post, "/v1/audio/speech") => self.speech(req),
             _ => {
                 let _ = req.respond(error(404, "Nothing lives at this path."));
             }
@@ -359,29 +486,40 @@ mod tests {
 
     const CHAT: &str = r#"{"model":"talk","messages":[]}"#;
 
+    /// What the fake engine got, and what it answers: (status, body) when
+    /// not streaming, the chunks when streaming.
     #[derive(Clone, Default)]
-    struct Upstream(Arc<Mutex<Vec<serde_json::Value>>>);
+    struct Upstream {
+        got: Arc<Mutex<Vec<serde_json::Value>>>,
+        reply: Arc<Mutex<Option<(u16, String)>>>,
+        chunks: Arc<Mutex<Option<Vec<String>>>>,
+    }
     impl Upstream {
         fn last_body(&self) -> serde_json::Value {
-            self.0.lock().unwrap().last().cloned().unwrap()
+            self.got.lock().unwrap().last().cloned().unwrap()
         }
         fn calls(&self) -> usize {
-            self.0.lock().unwrap().len()
+            self.got.lock().unwrap().len()
+        }
+        fn answers(&self, status: u16, body: serde_json::Value) {
+            *self.reply.lock().unwrap() = Some((status, body.to_string()));
+        }
+        fn streams(&self, chunks: &[&str]) {
+            *self.chunks.lock().unwrap() = Some(chunks.iter().map(|c| c.to_string()).collect());
         }
     }
 
-    /// Sends three chunks 300 ms apart.
-    struct Slow(u8);
+    /// Sends its chunks 300 ms apart.
+    struct Slow(Vec<String>, usize);
     impl Read for Slow {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0 == 3 {
+            let Some(chunk) = self.0.get(self.1) else {
                 return Ok(0);
-            }
-            if self.0 > 0 {
+            };
+            if self.1 > 0 {
                 std::thread::sleep(Duration::from_millis(300));
             }
-            self.0 += 1;
-            let chunk = format!("data: {{\"n\":{}}}\n\n", self.0);
+            self.1 += 1;
             buf[..chunk.len()].copy_from_slice(chunk.as_bytes());
             Ok(chunk.len())
         }
@@ -411,11 +549,23 @@ mod tests {
                     .map(|h| h.value.to_string());
                 v["_auth"] = serde_json::json!(auth);
                 let stream = v["stream"] == true;
-                rec.0.lock().unwrap().push(v);
-                if stream {
-                    let _ = stream_reply(req, 200, "text/event-stream", Slow(0));
+                rec.got.lock().unwrap().push(v);
+                let chunks = rec.chunks.lock().unwrap().clone().unwrap_or_else(|| {
+                    (1..=3)
+                        .map(|n| format!("data: {{\"n\":{n}}}\n\n"))
+                        .collect()
+                });
+                let (status, body) = rec
+                    .reply
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or((200, r#"{"choices":[]}"#.into()));
+                if stream && status == 200 {
+                    let _ = stream_reply(req, 200, "text/event-stream", Slow(chunks, 0));
                 } else {
-                    let _ = req.respond(tiny_http::Response::from_string(r#"{"choices":[]}"#));
+                    let _ = req
+                        .respond(tiny_http::Response::from_string(body).with_status_code(status));
                 }
             }
         });
@@ -443,6 +593,7 @@ mod tests {
                 ],
                 upstream,
                 upstream_key: "engine-secret".into(),
+                ..Default::default()
             })),
         };
         let run = g.clone();
@@ -705,6 +856,165 @@ mod tests {
         .set("Authorization", &format!("Bearer {}", g.key))
         .send_string("not a form");
         assert!(matches!(r, Err(ureq::Error::Status(400, _))));
+    }
+
+    fn message(g: &Gateway, key: &str, body: &str) -> Reply {
+        let r = ureq::post(&format!("http://127.0.0.1:{}/v1/messages", g.port))
+            .set("x-api-key", key)
+            .set("anthropic-version", "2023-06-01");
+        send(r, None, Some(body))
+    }
+    const HELLO: &str = r#"{"model":"claude-sonnet-4-5","max_tokens":20,"system":"Be brief.","messages":[{"role":"user","content":"Hi"}]}"#;
+
+    #[test]
+    fn messages_answers_as_anthropic_from_the_talk_model() {
+        let (g, up) = start_pair();
+        up.answers(
+            200,
+            serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "Hello!"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 3}}),
+        );
+        let r = message(&g, &g.key, HELLO);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let sent = up.last_body();
+        assert_eq!(sent["_path"], "/v1/chat/completions");
+        assert_eq!(sent["_auth"], "Bearer engine-secret");
+        assert_eq!(sent["model"], "minicpm5-15b-a2.5b");
+        assert_eq!(sent["max_tokens"], 20);
+        assert_eq!(sent["messages"][0]["content"], "Be brief.");
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(v["type"], "message");
+        assert_eq!(v["model"], "claude-sonnet-4-5");
+        assert_eq!(v["content"][0]["text"], "Hello!");
+        assert_eq!(v["stop_reason"], "end_turn");
+        assert_eq!(v["usage"]["input_tokens"], 9);
+    }
+
+    #[test]
+    fn messages_keeps_known_names_and_quick_skips_thinking() {
+        let (g, up) = start_pair();
+        message(&g, &g.key, &HELLO.replace("claude-sonnet-4-5", "quick"));
+        assert_eq!(up.last_body()["model"], "lfm3-1.7b");
+        assert_eq!(
+            up.last_body()["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
+        message(&g, &g.key, &HELLO.replace("claude-sonnet-4-5", "lfm3-1.7b"));
+        assert_eq!(up.last_body()["model"], "lfm3-1.7b");
+    }
+
+    #[test]
+    fn messages_errors_are_in_anthropic_form() {
+        let (g, up) = start_pair();
+        let kind = |r: &Reply| {
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            assert_eq!(v["type"], "error", "{}", r.body);
+            v["error"]["type"].as_str().unwrap().to_string()
+        };
+        let r = message(&g, "nope", HELLO);
+        assert_eq!((r.status, kind(&r).as_str()), (401, "authentication_error"));
+        let r = message(&g, &g.key, "{not json");
+        assert_eq!(
+            (r.status, kind(&r).as_str()),
+            (400, "invalid_request_error")
+        );
+        let r = message(
+            &g,
+            &g.key,
+            r#"{"messages":[{"role":"user","content":[{"type":"document"}]}]}"#,
+        );
+        assert_eq!(
+            (r.status, kind(&r).as_str()),
+            (400, "invalid_request_error")
+        );
+        assert_eq!(up.calls(), 0);
+        up.answers(
+            500,
+            serde_json::json!({"error": {"message": "out of memory"}}),
+        );
+        let r = message(&g, &g.key, HELLO);
+        assert_eq!(r.status, 500);
+        assert_eq!(kind(&r), "api_error");
+        assert!(r.body.contains("out of memory"));
+    }
+
+    #[test]
+    fn messages_stream_as_anthropic_events_as_they_come() {
+        let (g, up) = start_pair();
+        up.streams(&[
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n",
+        ]);
+        let t = Instant::now();
+        let res = ureq::post(&format!("http://127.0.0.1:{}/v1/messages", g.port))
+            .set("Authorization", &format!("Bearer {}", g.key))
+            .send_string(&HELLO.replace("\"max_tokens\"", "\"stream\":true,\"max_tokens\""))
+            .unwrap();
+        assert_eq!(res.content_type(), "text/event-stream");
+        assert_eq!(up.last_body()["stream"], true);
+        let mut r = std::io::BufReader::new(res.into_reader());
+        let mut seen = String::new();
+        while !seen.contains("text_delta") {
+            assert!(std::io::BufRead::read_line(&mut r, &mut seen).unwrap() > 0);
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "first words after {:?}",
+            t.elapsed()
+        );
+        r.read_to_string(&mut seen).unwrap();
+        let order = [
+            "event: message_start",
+            "event: content_block_start",
+            "\"text\":\"Hel\"",
+            "\"text\":\"lo\"",
+            "event: content_block_stop",
+            "\"stop_reason\":\"end_turn\"",
+            "event: message_stop",
+        ];
+        let at: Vec<usize> = order.iter().map(|o| seen.find(o).expect(o)).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{seen}");
+    }
+
+    #[test]
+    fn speech_comes_back_as_a_wav_made_by_the_voice() {
+        use std::os::unix::fs::PermissionsExt;
+        let (g, _) = start_pair();
+        let d = tempfile::tempdir().unwrap();
+        let voices = d.path().join("voices/Kokoro-82M-GGUF");
+        std::fs::create_dir_all(&voices).unwrap();
+        for (name, size, _) in crate::speak::VOICE_FILES {
+            std::fs::File::create(voices.join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        let tts = d.path().join("llama-tts");
+        std::fs::write(
+            &tts,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tts, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = format!("http://127.0.0.1:{}/v1/audio/speech", g.port);
+        let speech = |body: &str| send(ureq::post(&url), Some(&g.key), Some(body));
+        assert_eq!(speech(r#"{"model":"speak","input":"Hi"}"#).status, 503);
+        {
+            let mut r = g.routes.write().unwrap();
+            r.tts = tts;
+            r.models_dir = d.path().to_path_buf();
+        }
+        let res = ureq::post(&url)
+            .set("Authorization", &format!("Bearer {}", g.key))
+            .send_string(r#"{"model":"tts-1","input":"Good morning","voice":"alloy"}"#)
+            .unwrap();
+        assert_eq!(res.content_type(), "audio/wav");
+        assert_eq!(res.into_string().unwrap(), "RIFFGood morning");
+        assert_eq!(speech(r#"{"model":"speak"}"#).status, 400);
+        let long = serde_json::json!({"input": "a".repeat(4097)}).to_string();
+        assert_eq!(speech(&long).status, 413);
     }
 
     #[test]

@@ -216,9 +216,8 @@ pub fn download(
     download_from(HUB, pick, models_dir, on, stop)
 }
 
-/// Fetches every file into `<models>/<repo name>/`, each through a `.part`
-/// file that becomes the real one only when its SHA-256 matches. Returns the
-/// model's first file. Files already there at the right size are kept.
+/// Fetches every file into `<models>/<repo name>/` with [`fetch`]. Returns
+/// the model's first file. Files already there at the right size are kept.
 pub fn download_from(
     base: &str,
     pick: &Pick,
@@ -255,53 +254,122 @@ pub fn download_from(
             on(done, pick.size);
             continue;
         }
-        let part = dest.with_extension("gguf.part");
-        let result = (|| {
-            let url = format!("{base}/{}/resolve/main/{}", pick.repo, f.path);
-            let mut body = ureq::get(&url)
-                .set("User-Agent", "super-power-horse")
-                .call()
-                .map_err(|e| format!("The download failed: {e}"))?
-                .into_reader();
-            let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            let (mut hash, mut buf, mut since) = (Sha256::new(), vec![0u8; 1 << 16], 0u64);
-            loop {
-                if stop.load(Ordering::SeqCst) {
-                    return Err("Stopped.".to_string());
-                }
-                let n = body
-                    .read(&mut buf)
-                    .map_err(|e| format!("The download broke off: {e}"))?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])
-                    .map_err(|e| format!("Could not write the model: {e}"))?;
-                hash.update(&buf[..n]);
-                done += n as u64;
-                since += n as u64;
-                if since >= 1 << 20 {
-                    on(done, pick.size);
-                    since = 0;
-                }
-            }
-            let got: String = hash.finalize().iter().map(|x| format!("{x:02x}")).collect();
-            if got != f.sha256 {
-                return Err(format!(
-                    "The download of {} was damaged. Try again.",
-                    base_name(&f.path)
-                ));
-            }
-            out.sync_all().map_err(|e| e.to_string())?;
-            std::fs::rename(&part, &dest).map_err(|e| e.to_string())
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&part);
-            return Err(e);
-        }
-        on(done, pick.size);
+        let url = format!("{base}/{}/resolve/main/{}", pick.repo, f.path);
+        fetch(
+            &url, f.size, &f.sha256, &dest, &mut done, pick.size, on, stop,
+        )?;
     }
     Ok(dir.join(base_name(&pick.files[0].path)))
+}
+
+/// Fetches `url` to `dest` through `<dest>.part`, carrying on from a part an
+/// earlier try left behind. The part becomes `dest` only when its SHA-256
+/// matches; a damaged one is removed, a stopped or broken-off one is kept for
+/// the next try. `done` counts bytes of a larger download of `total`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch(
+    url: &str,
+    size: u64,
+    sha256: &str,
+    dest: &Path,
+    done: &mut u64,
+    total: u64,
+    on: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
+    if have > size {
+        let _ = std::fs::remove_file(&part);
+        have = 0;
+    }
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&part)
+        .map_err(|e| format!("Could not write {}: {e}", part.display()))?;
+    let mut hash = Sha256::new();
+    if have > 0 {
+        let mut old = std::fs::File::open(&part).map_err(|e| e.to_string())?;
+        std::io::copy(&mut (&mut old).take(have), &mut hash).map_err(|e| e.to_string())?;
+    }
+    *done += have;
+    on(*done, total);
+    if have < size {
+        let mut req = ureq::get(url).set("User-Agent", "super-power-horse");
+        if have > 0 {
+            req = req.set("Range", &format!("bytes={have}-"));
+        }
+        let mut resp = req
+            .call()
+            .map_err(|e| format!("The download failed: {e}"))?;
+        let starts = resp
+            .header("Content-Range")
+            .and_then(|r| r.strip_prefix("bytes "))
+            .and_then(|r| r.split('-').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        if have > 0 && !(resp.status() == 206 && starts == Some(have)) {
+            if resp.status() == 206 {
+                // a piece from somewhere else: close it, then ask for the whole file instead
+                drop(resp);
+                resp = ureq::get(url)
+                    .set("User-Agent", "super-power-horse")
+                    .call()
+                    .map_err(|e| format!("The download failed: {e}"))?;
+            }
+            // the whole file comes again: start the part over
+            out.set_len(0).map_err(|e| e.to_string())?;
+            hash = Sha256::new();
+            *done -= have;
+        }
+        let mut body = resp.into_reader();
+        let (mut buf, mut since) = (vec![0u8; 1 << 16], 0u64);
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return Err("Stopped.".to_string());
+            }
+            let n = body
+                .read(&mut buf)
+                .map_err(|e| format!("The download broke off: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("Could not write the model: {e}"))?;
+            hash.update(&buf[..n]);
+            *done += n as u64;
+            since += n as u64;
+            if since >= 1 << 20 {
+                on(*done, total);
+                since = 0;
+            }
+        }
+    }
+    let got: String = hash.finalize().iter().map(|x| format!("{x:02x}")).collect();
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    if got != sha256 {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("The download of {name} was damaged. Try again."));
+    }
+    out.sync_all().map_err(|e| e.to_string())?;
+    // a link fails if a file appeared at dest during the download, where rename would replace it
+    match std::fs::hard_link(&part, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&part);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "{} is already there. Nothing was changed.",
+                dest.display()
+            ));
+        }
+        // a disk that cannot link (FAT, some network mounts)
+        Err(_) => std::fs::rename(&part, dest).map_err(|e| e.to_string())?,
+    }
+    on(*done, total);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -502,6 +570,156 @@ mod tests {
         assert_eq!(stopped, "Stopped.");
     }
 
+    fn small_pick(repo: &str, body: &[u8]) -> Pick {
+        Pick {
+            repo: repo.into(),
+            quant: "Q4_K_M".into(),
+            files: vec![HubFile {
+                path: "small-Q4_K_M.gguf".into(),
+                size: body.len() as u64,
+                sha256: sha(body),
+            }],
+            size: body.len() as u64,
+            fit: Fit::Fast,
+        }
+    }
+
+    #[test]
+    fn a_part_left_behind_is_carried_on_with_a_range() {
+        let body = fake::body(3 << 20);
+        let hub = fake::Hub::start(body, None, true);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Small-GGUF");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("small-Q4_K_M.gguf.part"), &body[..1000]).unwrap();
+        let mut seen = vec![];
+        let out = download_from(
+            &hub.base,
+            &small_pick("u/Small-GGUF", body),
+            dir.path(),
+            &mut |done, _| seen.push(done),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        assert_eq!(hub.ranges(), ["bytes=1000-"]);
+        assert_eq!(seen.first(), Some(&1000));
+        assert_eq!(seen.last(), Some(&(body.len() as u64)));
+        assert!(!d.join("small-Q4_K_M.gguf.part").exists());
+    }
+
+    #[test]
+    fn a_broken_off_download_keeps_its_part_and_the_next_try_finishes_it() {
+        let body = fake::body(3 << 20);
+        let hub = fake::Hub::start(body, Some(1 << 20), true);
+        let dir = tempfile::tempdir().unwrap();
+        let p = small_pick("u/Small-GGUF", body);
+        let no = AtomicBool::new(false);
+        let err = download_from(&hub.base, &p, dir.path(), &mut |_, _| {}, &no).unwrap_err();
+        assert!(err.contains("broke off"), "{err}");
+        let part = dir.path().join("Small-GGUF/small-Q4_K_M.gguf.part");
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 1 << 20);
+        let out = download_from(&hub.base, &p, dir.path(), &mut |_, _| {}, &no).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        assert_eq!(hub.ranges(), ["", "bytes=1048576-"]);
+    }
+
+    #[test]
+    fn stop_keeps_the_part_for_later() {
+        let body = fake::body(3 << 20);
+        let hub = fake::Hub::start(body, None, true);
+        let dir = tempfile::tempdir().unwrap();
+        let p = small_pick("u/Small-GGUF", body);
+        let stop = AtomicBool::new(false);
+        let err = download_from(
+            &hub.base,
+            &p,
+            dir.path(),
+            &mut |done, _| {
+                if done >= 1 << 20 {
+                    stop.store(true, Ordering::SeqCst)
+                }
+            },
+            &stop,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Stopped.");
+        let d = dir.path().join("Small-GGUF");
+        assert!(!d.join("small-Q4_K_M.gguf").exists());
+        let kept = std::fs::metadata(d.join("small-Q4_K_M.gguf.part"))
+            .unwrap()
+            .len();
+        assert!(kept >= 1 << 20 && kept < body.len() as u64, "{kept}");
+        let out = download_from(
+            &hub.base,
+            &p,
+            dir.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        assert_eq!(hub.ranges()[1], format!("bytes={kept}-"));
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_range_starts_the_file_over() {
+        let body = fake::body(1 << 20);
+        let hub = fake::Hub::start(body, None, false);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Small-GGUF");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("small-Q4_K_M.gguf.part"), b"not the start of it").unwrap();
+        let out = download_from(
+            &hub.base,
+            &small_pick("u/Small-GGUF", body),
+            dir.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+    }
+
+    #[test]
+    fn a_reply_that_starts_somewhere_else_keeps_the_download_right() {
+        let body = fake::body(1 << 20);
+        let hub = fake::Hub::lying(body);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Small-GGUF");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("small-Q4_K_M.gguf.part"), &body[..1000]).unwrap();
+        let out = download_from(
+            &hub.base,
+            &small_pick("u/Small-GGUF", body),
+            dir.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+    }
+
+    #[test]
+    fn a_damaged_part_is_refused_and_removed() {
+        let body = fake::body(1 << 20);
+        let hub = fake::Hub::start(body, None, true);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Small-GGUF");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("small-Q4_K_M.gguf.part"), b"not the start of it").unwrap();
+        let err = download_from(
+            &hub.base,
+            &small_pick("u/Small-GGUF", body),
+            dir.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+    }
+
     #[test]
     fn a_file_already_there_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
@@ -576,5 +794,92 @@ mod tests {
             }
         }
         assert!(!search(Some("qwen coder")).unwrap().is_empty());
+    }
+}
+
+/// A fake Hugging Face for download tests: answers `Range: bytes=N-` with the
+/// rest of the file (or the whole file when `honour` is false), records each
+/// Range it was sent ("" for none), and with `cut` hangs up the first answer
+/// after that many bytes.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    pub fn body(len: usize) -> &'static [u8] {
+        Box::leak((0..len).map(|i| (i * 7 % 251) as u8).collect())
+    }
+
+    pub struct Hub {
+        pub base: String,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Hub {
+        pub fn start(body: &'static [u8], cut: Option<usize>, honour: bool) -> Hub {
+            Hub::serve(body, cut, honour, false)
+        }
+
+        /// Answers any range with "206" but sends the file from its start.
+        pub fn lying(body: &'static [u8]) -> Hub {
+            Hub::serve(body, None, true, true)
+        }
+
+        fn serve(body: &'static [u8], cut: Option<usize>, honour: bool, lie: bool) -> Hub {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(vec![]));
+            let log = seen.clone();
+            std::thread::spawn(move || {
+                for (n, s) in l.incoming().enumerate() {
+                    let mut s = s.unwrap();
+                    let mut head = vec![];
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+                        head.push(b[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_lowercase();
+                    let range = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("range: "))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    log.lock().unwrap().push(range.clone());
+                    let from: usize = range
+                        .strip_prefix("bytes=")
+                        .and_then(|r| r.trim_end_matches('-').parse().ok())
+                        .filter(|_| honour)
+                        .unwrap_or(0);
+                    let partial = from > 0;
+                    let from = if lie { 0 } else { from };
+                    let rest = &body[from..];
+                    let status = if partial {
+                        format!(
+                            "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
+                            body.len() - 1,
+                            body.len()
+                        )
+                    } else {
+                        "200 OK".to_string()
+                    };
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        rest.len()
+                    );
+                    let send = match cut {
+                        Some(c) if n == 0 => &rest[..c],
+                        _ => rest,
+                    };
+                    let _ = s.write_all(send);
+                }
+            });
+            Hub { base, seen }
+        }
+
+        pub fn ranges(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
     }
 }

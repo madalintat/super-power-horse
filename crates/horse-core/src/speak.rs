@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const VOICE_REPO: &str = "ggml-org/Kokoro-82M-GGUF";
 /// The voice's two files: name, size and sha256, as Hugging Face publishes them.
-const VOICE_FILES: [(&str, u64, &str); 2] = [
+pub(crate) const VOICE_FILES: [(&str, u64, &str); 2] = [
     (
         "Kokoro-82M-F32.gguf",
         61_774_240,
@@ -27,6 +27,9 @@ pub struct Voice {
 }
 
 pub fn ensure_voice(models_dir: &Path, on: &mut dyn FnMut(u64, u64)) -> Result<Voice, String> {
+    // the panel and the gateway may both ask at the first use; one download, the other waits
+    static FETCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
     ensure_voice_from(hub::HUB, models_dir, on)
 }
 

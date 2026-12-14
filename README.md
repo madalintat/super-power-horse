@@ -44,6 +44,8 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Sheets and the full app.** Every answer, picture, recording's words and words said in the dropdown is kept as a sheet: a folder in `~/.local/share/super-power-horse/sheets` with its words, its picture (a copy; the one in Pictures stays yours) and the seed of its pen trace. A conversation is one sheet until **New**. A recording itself is never kept, only its words. **All sheets** in the dropdown, or `horse open`, opens the full app: the stack of sheets on the left, newest first, the open sheet in the middle, and its facts on the right (when, which model, how long it took). Delete asks once, then removes the folder for good. **This computer** shows the graphics card, memory and processor, and for each model on disk its size and a pen bar of how much of it fits on the card. Sheets never leave the computer.
 
+**First run.** With no model to talk to yet, the dropdown says what this computer can do and offers the models it found in other folders (`~/Downloads`, LM Studio's, llama.cpp's, Hugging Face's), to use as they are. **Get the starter pack** shows its size and time before anything is fetched: on a 4 GB card that is MiniCPM 5, Qwen 3.6 35B-A3B, LFM3 1.7B, Cohere Transcribe nano, FLUX 3 Klein and Kokoro, 34 GB. **Just talk for now** gets only LFM3 1.7B (1.7 GB). Each licence is listed in plain words under the buttons. Downloads carry on from where they stopped, are checked against their published fingerprints, never replace a file already there, and Stop stops them. The models come from the catalog shipped with the app, `crates/horse-core/catalog.json`.
+
 <br clear="right">
 
 **The command line**, for scripts and for every other app:
@@ -94,6 +96,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 | `horse machine` | What this computer has, in plain words |
 | `horse models` | The models here and the names you can call them by |
 | `horse key` | The key other apps need |
+| `horse connect` | The address, the key and copy-paste setup for Claude Code style tools, opencode, Zed and any OpenAI app; `horse connect zed` shows just one |
 | `horse serve` | Runs everything at `http://127.0.0.1:4321/v1` until Ctrl-C |
 | `horse draw ...` | Draws a picture of what you describe into Pictures, and prints where |
 | `horse listen F` | Writes down the words spoken in a recording or video, of any length |
@@ -117,6 +120,16 @@ from openai import OpenAI
 horse = OpenAI(base_url="http://127.0.0.1:4321/v1", api_key="<output of horse key>")
 reply = horse.chat.completions.create(model="talk", messages=[{"role": "user", "content": "Hi"}])
 ```
+
+Tools made for Anthropic's API work too: the address also answers `/v1/messages`, with streaming, pictures and tools. `horse connect claude` prints the lines to paste:
+
+```sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:4321
+export ANTHROPIC_AUTH_TOKEN=<output of horse key>
+export ANTHROPIC_MODEL=talk
+```
+
+Claude model names a tool sends on its own are answered by `talk`. `/v1/audio/speech` reads text aloud into a WAV with the Speak voice.
 
 Ask for a model by what it is for, not by its file name:
 
@@ -161,7 +174,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | | 5. The full app | Every conversation, picture and recording as a sheet |
 | ½ | 6. First run | Verified model downloads, sized for the machine: done. Starter packs: next |
 | ✓ | 7. Speak | Text read aloud |
-| | 8. Connect | Anthropic-style API and one-click setup for coding agents and editors |
+| ½ | 8. Connect | Anthropic-style API and `horse connect` setup: done. The Connect page in the full app: with slice 5 |
 | | 9. Packages | AUR, AppImage, KDE, Sway and GNOME |
 
 Mac, Windows and video come after.
@@ -177,7 +190,7 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 157 tests, no network, no GPU needed
+cargo test --workspace                          # 171 tests, no network, no GPU needed
 (cd ui/test && npm install && npm test)         # the dropdown page, 52 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
@@ -187,6 +200,7 @@ tools/check-draw.sh target/debug/horse /tmp/shots "a lighthouse at dusk"  # a re
 tools/check-listen.sh target/debug/horse    # a minute of speech (made with piper) back into words
 tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the same, from the panel
 tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen, never out loud
+tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, streamed and through the anthropic SDK
 tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # Record from the panel, on a virtual microphone, never the room
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings

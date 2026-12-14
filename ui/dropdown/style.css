@@ -116,3 +116,32 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .drawing[hidden], .drawing [hidden] { display: none; }
 #hatch, .drawing img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .drawing img { object-fit: cover; border-radius: var(--r-ctl); }
+/* first run: no model to talk to yet */
+.first { display: none; flex-direction: column; gap: var(--s3); padding: var(--s5) var(--s4) var(--s4); min-height: 0; overflow-y: auto; }
+.card[data-view="first"] .first { display: flex; }
+.card[data-view="first"] .sheet, .card[data-view="first"] .ask, .card[data-view="first"] #models { display: none; }
+.first-title { margin: 0; font-size: 18px; font-weight: 600; text-wrap: balance; }
+.first .can { margin: 0; text-wrap: pretty; }
+.first .found { list-style: none; margin: 0 calc(-1 * var(--s4)); padding: 0; }
+.first .found[hidden] { display: none; }
+.first .found .row:last-child { border-bottom: 1px solid var(--color-rule); }
+.choices { display: flex; gap: var(--s2); }
+.choices button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: var(--s2) var(--s3); }
+.choices .label { font-size: 15px; font-weight: 500; }
+.choices .cost { font-size: 12px; }
+.go { flex: 1; font: inherit; color: var(--color-paper); background: var(--color-ink); border: 1px solid var(--color-ink); border-radius: var(--r-ctl); cursor: pointer; }
+.go .cost { color: var(--color-rule); }
+.go:hover { background: var(--color-pen); border-color: var(--color-pen); }
+.go:active { transform: translateY(1px); }
+.go:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
+#talk-only .cost { color: var(--color-ink-3); }
+.first[data-getting="yes"] :is(.choices, .found) { display: none; }
+.getting { display: flex; align-items: center; gap: var(--s3); }
+.doing { flex: 1; margin: 0; font-size: 14px; color: var(--color-ink-2); }
+.doing:empty { display: none; }
+.first .halt { display: none; }
+.first[data-getting="yes"] .halt { display: inline-block; }
+.first .bar { position: relative; left: auto; right: auto; bottom: auto; background: var(--color-rule); }
+.first[data-getting="yes"] .bar { display: block; }
+.licences { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.45; color: var(--color-ink-3); }
+.licences li + li { margin-top: var(--s1); }

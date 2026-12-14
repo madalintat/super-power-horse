@@ -1,6 +1,7 @@
 //! `horse`: every kind of AI on this computer, from the bar or the command line.
 mod app;
 mod cmd;
+mod connect;
 mod listening;
 mod panel;
 mod pictures;
@@ -188,7 +189,10 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let result = cmd::parse(&args).and_then(|c| {
-        if matches!(c, Cmd::Help | Cmd::Machine | Cmd::Models | Cmd::Key) {
+        if matches!(
+            c,
+            Cmd::Help | Cmd::Machine | Cmd::Models | Cmd::Key | Cmd::Connect(_)
+        ) {
             // print-only commands end quietly when the reader goes (`horse models | head`);
             // serve and the app keep ignoring it, so a client hanging up never kills them
             unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
@@ -202,6 +206,13 @@ fn main() -> ExitCode {
             Cmd::Machine => show_machine(),
             Cmd::Models => show_models(&config::load_or_create()?),
             Cmd::Key => println!("{}", config::load_or_create()?.key),
+            Cmd::Connect(tool) => {
+                let cfg = config::load_or_create()?;
+                print!(
+                    "{}",
+                    connect::setup(tool.as_deref(), cfg.gateway_port, &cfg.key)?
+                );
+            }
             Cmd::Serve => serve(config::load_or_create()?)?,
             Cmd::Listen(file) => listen(&file)?,
             Cmd::Speak { text, out } => speak(&text, out.as_deref())?,

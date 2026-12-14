@@ -11,12 +11,16 @@ pub struct Model {
     pub mmproj_path: Option<String>,
 }
 
-fn collect_gguf(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_gguf(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) {
+    // folders that link back to themselves would multiply forever; models never sit this deep
+    if depth > 8 {
+        return;
+    }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
             if p.is_dir() {
-                collect_gguf(&p, out);
+                collect_gguf(&p, out, depth + 1);
             } else if p.extension().and_then(|s| s.to_str()) == Some("gguf") {
                 out.push(p);
             }
@@ -59,7 +63,7 @@ const MIN_MODEL_BYTES: u64 = 100_000_000;
 
 pub fn scan(root: &Path) -> Vec<Model> {
     let mut files = Vec::new();
-    collect_gguf(root, &mut files);
+    collect_gguf(root, &mut files, 0);
     // `<models>/image/` holds Draw's models and `<models>/voices/` Speak's: not talk models
     let (image, voices) = (root.join("image"), root.join("voices"));
     files.retain(|p| !p.starts_with(&image) && !p.starts_with(&voices));
@@ -119,6 +123,19 @@ pub fn scan(root: &Path) -> Vec<Model> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_folder_that_links_back_to_itself_ends() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("a")).unwrap();
+        // two ways back double the folders to look at with every level
+        std::os::unix::fs::symlink(d.path(), d.path().join("a/loop")).unwrap();
+        std::os::unix::fs::symlink(d.path(), d.path().join("a/again")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = d.path().to_path_buf();
+        std::thread::spawn(move || tx.send(scan(&root).len()).unwrap());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(0));
+    }
 
     // Sparse file of `len` bytes (no real disk used), so we can simulate
     // model-sized files cheaply.

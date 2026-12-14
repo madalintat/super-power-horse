@@ -210,3 +210,120 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
   $('#back').addEventListener('click', () => api.back());
   return api;
 }
+
+/* first run: no model to talk to yet. What this computer can do, models found
+   elsewhere to use as they are, and the starter pack or just a quick model. */
+const FAST = 12.5e6;  // bytes a second on a 100 Mbit line, for the time shown before a download
+const minutes = s => (s < 90 ? 'about a minute' : `about ${Math.round(s / 60)} minutes`);
+
+export function setupFirstRun({ invoke, Channel, busy, foot, onShow = () => {} }) {
+  const $ = s => document.querySelector(s);
+  const card = $('.card'), sheet = $('.first'), can = $('.first .can'), found = $('.first .found');
+  const choices = $('.first .choices'), doing = $('.first .doing'), bar = $('.first .bar'), stop = $('.first .halt');
+  const licences = $('.first .licences');
+  let data = null, getting = null, starting = false;
+
+  function cost(btn, pack) {
+    const left = pack.left < pack.size ? `${gb(pack.left)} left` : gb(pack.size);
+    btn.querySelector('.cost').textContent = `${left}, ${minutes(pack.left / FAST)}`;
+  }
+
+  function draw() {
+    can.textContent = data.can;
+    found.replaceChildren(...data.found.map(f => {
+      const li = el('li', 'row');
+      const top = el('div', 'top');
+      top.append(el('span', 'name', f.label), button('Use these', () => useFolder(f.path)));
+      li.append(top, el('p', 'meta', `Ready to use, no download: ${f.models.join(', ')}`));
+      return li;
+    }));
+    found.hidden = !data.found.length;
+    cost($('#starter'), data.starter);
+    cost($('#talk-only'), data.talk);
+    // one line per licence, naming the models under it
+    const by = new Map();
+    for (const m of data.starter.models) by.set(m.licence, [...(by.get(m.licence) || []), m.name]);
+    licences.replaceChildren(...[...by].map(([l, names]) => el('li', null, `${names.join(', ')}: ${l}`)));
+    sheet.dataset.getting = getting ? 'yes' : '';
+  }
+
+  function useFolder(path) {
+    invoke('use_folder', { path }).then(() => {
+      doing.textContent = 'Starting the models found there…';
+      starting = true;
+      busy('first', true);
+    }, e => { doing.textContent = String(e); });
+  }
+
+  function get(which) {
+    const on = new Channel();
+    const t0 = Date.now();
+    getting = { which };
+    busy('first', true);
+    doing.textContent = 'Starting the download';
+    bar.style.setProperty('--done', '0');
+    on.onmessage = ev => {
+      if (ev.kind === 'Progress') {
+        const secs = (Date.now() - t0) / 1000, rate = ev.done / Math.max(secs, 0.001);
+        const eta = secs > 3 && rate > 0 ? `, ${minutes((ev.total - ev.done) / rate)} left` : '';
+        doing.textContent = `${gb(ev.done).replace(' GB', '')} of ${gb(ev.total)}${eta}`;
+        bar.style.setProperty('--done', String(ev.done / ev.total));
+        return foot('Downloading', `${which === 'starter' ? 'The starter pack' : 'A quick model'}, ${doing.textContent}`);
+      }
+      getting = null;
+      if (ev.kind === 'Done') {
+        doing.textContent = 'Downloaded and checked. Starting the models…';
+        starting = true;
+        return foot('Downloaded', 'Starting the models');
+      }
+      busy('first', false);
+      doing.textContent = ev.text === 'Stopped.' ? 'Stopped. It carries on from where it stopped.' : ev.text;
+      foot('No models yet', ev.text === 'Stopped.' ? 'Stopped' : 'Not downloaded');
+      api.check(true);
+    };
+    invoke('get_pack', { which, on }).catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));
+    draw();
+  }
+
+  $('#starter').addEventListener('click', () => get('starter'));
+  $('#talk-only').addEventListener('click', () => get('talk'));
+  stop.addEventListener('click', () => invoke('stop_download'));
+
+  const api = {
+    get active() { return card.dataset.view === 'first'; },
+    /* asks the app whether this is a first run; shows the sheet if so. `again` refreshes the sizes. */
+    async check(again = false) {
+      if (data && !again) return true;
+      const d = await invoke('first_run').catch(() => null);
+      if (!d) return false;
+      const fresh = !data;
+      data = d;
+      card.dataset.view = 'first';
+      draw();
+      if (fresh) {
+        foot('No models yet', 'Get some, or use ones already here');
+        $('#starter').focus();
+        onShow(d);
+      }
+      return true;
+    },
+    /* the engine could not start the models just fetched or chosen: say why, and offer the choices again */
+    failed(text) {
+      if (!starting) return;
+      starting = false;
+      busy('first', false);
+      doing.textContent = `Could not start the models: ${text}`;
+      foot('Could not start', text);
+      draw();
+    },
+    /* the engine is up: the box takes the sheet's place */
+    done() {
+      if (!api.active) return;
+      data = null;
+      starting = false;
+      busy('first', false);
+      card.dataset.view = 'ask';
+    },
+  };
+  return api;
+}
