@@ -53,3 +53,105 @@ pub fn is_open() -> bool {
 pub fn toggle() {
     set_open(!is_open());
 }
+
+/// Where the card goes, in the screen's own points: just under the bar, and
+/// under the pointer when the panel was opened from the bar.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Place {
+    /// The bar's height; 0 when unknown.
+    pub bar: f64,
+    /// The pointer's x on its screen, when it is on the bar.
+    pub x: Option<f64>,
+}
+
+/// From `hyprctl -j cursorpos` and `hyprctl -j monitors`.
+fn place_from(cursor: &str, monitors: &str) -> Place {
+    let none = Place { bar: 0.0, x: None };
+    let (Ok(c), Ok(serde_json::Value::Array(ms))) = (
+        serde_json::from_str::<serde_json::Value>(cursor),
+        serde_json::from_str::<serde_json::Value>(monitors),
+    ) else {
+        return none;
+    };
+    let (cx, cy) = (
+        c["x"].as_f64().unwrap_or(0.0),
+        c["y"].as_f64().unwrap_or(0.0),
+    );
+    let f = |m: &serde_json::Value, k: &str| m[k].as_f64().unwrap_or(0.0);
+    let holds = |m: &&serde_json::Value| {
+        let scale = f(m, "scale").max(0.1);
+        cx >= f(m, "x")
+            && cx < f(m, "x") + f(m, "width") / scale
+            && cy >= f(m, "y")
+            && cy < f(m, "y") + f(m, "height") / scale
+    };
+    let Some(m) = ms
+        .iter()
+        .find(holds)
+        .or(ms.iter().find(|m| m["focused"] == true))
+    else {
+        return none;
+    };
+    let bar = m["reserved"][1].as_f64().unwrap_or(0.0);
+    let on_bar = cy - f(m, "y") <= bar + 4.0;
+    Place {
+        bar,
+        x: on_bar.then(|| cx - f(m, "x")),
+    }
+}
+
+/// Asked by the page each time it opens. Best effort: other desktops get no place.
+#[tauri::command]
+pub fn panel_place() -> Place {
+    let run = |what: &str| {
+        std::process::Command::new("hyprctl")
+            .args(["-j", what])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    };
+    place_from(&run("cursorpos"), &run("monitors"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITORS: &str = r#"[{"name":"eDP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.5,"reserved":[0,22,0,0],"focused":true}]"#;
+
+    #[test]
+    fn opens_under_the_bar_where_it_was_clicked() {
+        let p = place_from(r#"{"x":1210,"y":10}"#, MONITORS);
+        assert_eq!(
+            p,
+            Place {
+                bar: 22.0,
+                x: Some(1210.0)
+            }
+        );
+    }
+
+    #[test]
+    fn opened_from_a_key_it_has_no_place_to_follow() {
+        let p = place_from(r#"{"x":484,"y":265}"#, MONITORS);
+        assert_eq!(p, Place { bar: 22.0, x: None });
+    }
+
+    #[test]
+    fn a_second_screen_counts_from_its_own_corner() {
+        let two = r#"[{"x":0,"y":0,"width":1920,"height":1080,"scale":1.5,"reserved":[0,22,0,0],"focused":false},
+                      {"x":1280,"y":0,"width":2560,"height":1440,"scale":1.0,"reserved":[0,30,0,0],"focused":true}]"#;
+        assert_eq!(
+            place_from(r#"{"x":1500,"y":12}"#, two),
+            Place {
+                bar: 30.0,
+                x: Some(220.0)
+            }
+        );
+    }
+
+    #[test]
+    fn without_hyprland_the_page_keeps_its_own_guess() {
+        assert_eq!(place_from("", ""), Place { bar: 0.0, x: None });
+    }
+}

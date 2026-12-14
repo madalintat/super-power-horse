@@ -3,6 +3,7 @@ import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
 import { render } from './markdown.js';
 import { setupModels } from './models.js';
 import { setupDrawing } from './drawing.js';
+import { placeCard } from './place.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -293,4 +294,5 @@ drawTrace(saved || 1878, false);
 window.horseAsk = q => { input.value = q; $('.ask').requestSubmit(); };
 
 input.focus();
+placeCard(card, invoke);
 invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; }).finally(poll);

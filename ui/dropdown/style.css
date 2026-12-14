@@ -22,7 +22,8 @@ html, body { margin: 0; height: 100%; background: var(--color-clear); overflow: 
 body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-smoothing: antialiased; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .card {
-  position: absolute; top: var(--bar); right: var(--s2); width: 420px; max-height: calc(100vh - var(--bar) - var(--s2));
+  position: absolute; top: var(--bar); right: var(--s2); width: 420px; max-width: calc(100% - 2 * var(--s2));
+  max-height: min(560px, calc(100vh - var(--bar) - var(--s2)));
   display: flex; flex-direction: column; background: var(--color-paper); border-radius: var(--r-card);
   box-shadow: 0 0 0 1px var(--color-rule), 0 24px 48px -16px var(--color-shadow); overflow: hidden;
 }

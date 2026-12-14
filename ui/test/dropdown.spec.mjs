@@ -28,7 +28,7 @@ after(async () => { await browser?.close(); server?.close(); });
 /** A page with the app's commands stubbed. `script.status` is the status list
  * returned in order (last one repeats); `script.pieces` is what `ask` plays. */
 async function open(script) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await browser.newPage({ viewport: script.viewport ?? { width: 1280, height: 800 } });
   await page.addInitScript(s => {
     window.__calls = [];
     window.__ch = {};
@@ -474,4 +474,40 @@ test('a damaged preview frame is skipped, the drawing goes on', async () => {
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 1, total: 8, preview: 'not a picture' }));
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 2, total: 8, preview: null }));
   await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'Step 2 of 8');
+});
+
+/* where the card opens: under the bar, under the click, never off screen, never the whole height */
+const SMALL = { width: 1280, height: 720 };   // a 1920 x 1080 laptop at 1.5
+test('opens just under the bar, beneath where it was clicked', async () => {
+  const page = await open({ ...READY, viewport: SMALL, replies: { panel_place: { bar: 22, x: 1210 } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'panel_place'));
+  await page.waitForTimeout(100);
+  const b = await page.locator('.card').boundingBox();
+  assert.equal(Math.round(b.y), 22 + 8, 'a small gap under the bar');
+  assert.ok(b.x + b.width <= 1280 - 8, 'fully on screen');
+  assert.ok(b.x <= 1210 && 1210 <= b.x + b.width, 'under the click');
+});
+
+test('opened from a key it sits at the right, under the bar', async () => {
+  const page = await open({ ...READY, viewport: SMALL, replies: { panel_place: { bar: 22, x: null } } });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'panel_place'));
+  await page.waitForTimeout(100);
+  const b = await page.locator('.card').boundingBox();
+  assert.equal(Math.round(b.y), 30);
+  assert.equal(Math.round(b.x + b.width), 1280 - 8);
+});
+
+test('a long list of models scrolls inside a card that is never the whole screen', async () => {
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: `model-${i}`, size: 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 8192 }));
+  const page = await open({ ...READY, viewport: SMALL, replies: { ...SHELF, models: many, panel_place: { bar: 22, x: 1210 } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.waitForSelector('.row[data-id="model-11"]');
+  const b = await page.locator('.card').boundingBox();
+  assert.ok(b.height <= 560, `the card is ${b.height} tall`);
+  assert.ok(b.y + b.height <= 720 - 8);
+  const rows = await page.locator('.rows').evaluate(e => [e.scrollHeight, e.clientHeight]);
+  assert.ok(rows[0] > rows[1], 'the list scrolls');
+  await page.screenshot({ path: `${SHOTS}/dropdown-models-small-screen.png` });
 });

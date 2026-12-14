@@ -316,8 +316,11 @@ mod tests {
 
     fn start_pair() -> (Gateway, Upstream) {
         let (upstream, up) = fake_upstream();
+        // claim a port and keep it: a port picked first and bound later can be
+        // taken by a test running beside this one
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let g = Gateway {
-            port: crate::router::free_port(),
+            port: server.server_addr().to_ip().unwrap().port(),
             key: new_key(),
             routes: Arc::new(RwLock::new(Routes {
                 aliases: BTreeMap::from([
@@ -330,7 +333,7 @@ mod tests {
             })),
         };
         let run = g.clone();
-        std::thread::spawn(move || run.serve());
+        std::thread::spawn(move || run.serve_on(server));
         let t = Instant::now();
         while ureq::get(&format!("http://127.0.0.1:{}/health", g.port))
             .call()

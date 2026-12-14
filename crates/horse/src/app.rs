@@ -357,6 +357,7 @@ pub fn run(open: bool) {
             crate::pictures::draw,
             crate::pictures::stop_draw,
             crate::pictures::open_picture,
+            crate::panel::panel_place,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
