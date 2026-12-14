@@ -31,6 +31,28 @@ fn is_mmproj(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Draft and calibration files that ship beside models but are not models.
+fn is_helper(p: &Path) -> bool {
+    let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    ["mtp-", "dflash-", "imatrix"]
+        .iter()
+        .any(|h| n.starts_with(h))
+}
+
+/// `name-00002-of-00003` -> ("name", 2); a whole file -> (stem, 1).
+pub fn part_of(stem: &str) -> (&str, u32) {
+    let mut it = stem.rsplitn(4, '-');
+    if let (Some(n), Some("of"), Some(k), Some(base)) = (it.next(), it.next(), it.next(), it.next())
+    {
+        if n.len() == 5 && k.len() == 5 {
+            if let (Ok(k), Ok(_)) = (k.parse::<u32>(), n.parse::<u32>()) {
+                return (base, k);
+            }
+        }
+    }
+    (stem, 1)
+}
+
 // Smallest plausible quantized model. Filters out tokenizer/vocab test files
 // (e.g. llama.cpp's bundled ggml-vocab-*.gguf, a few MB each).
 const MIN_MODEL_BYTES: u64 = 100_000_000;
@@ -43,13 +65,27 @@ pub fn scan(root: &Path) -> Vec<Model> {
 
     files
         .iter()
-        .filter(|p| !is_mmproj(p))
+        .filter(|p| !is_mmproj(p) && !is_helper(p))
         .filter_map(|p| {
-            let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let stem = p.file_stem()?.to_string_lossy().to_string();
+            let (base, part) = part_of(&stem);
+            if part != 1 {
+                return None; // later parts load with the first
+            }
+            // a model in parts weighs all its parts
+            let size_bytes: u64 = files
+                .iter()
+                .filter(|q| q.parent() == p.parent())
+                .filter(|q| {
+                    q.file_stem()
+                        .is_some_and(|s| part_of(&s.to_string_lossy()).0 == base)
+                })
+                .map(|q| std::fs::metadata(q).map(|m| m.len()).unwrap_or(0))
+                .sum();
             if size_bytes < MIN_MODEL_BYTES {
                 return None;
             }
-            let id = p.file_stem().unwrap().to_string_lossy().to_string();
+            let id = base.to_string();
             let mmproj_path = mmprojs
                 .iter()
                 .find(|mm| mm.parent() == p.parent())
@@ -119,6 +155,13 @@ mod tests {
     }
 
     #[test]
+    fn reads_part_names() {
+        assert_eq!(part_of("Q-UD-Q4_K_M-00002-of-00003"), ("Q-UD-Q4_K_M", 2));
+        assert_eq!(part_of("Qwen3-4B-Q4_K_M"), ("Qwen3-4B-Q4_K_M", 1));
+        assert_eq!(part_of("weird-1-of-2"), ("weird-1-of-2", 1));
+    }
+
+    #[test]
     fn skips_tiny_vocab_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -129,5 +172,29 @@ mod tests {
         let models = scan(root);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "Qwen3-4B-Q4_K_M");
+    }
+
+    #[test]
+    fn a_model_in_parts_is_one_model_and_helpers_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Qwen4-35B-A3B-GGUF");
+        make(
+            &root.join("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"),
+            2_300_000_000,
+        );
+        make(
+            &root.join("Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"),
+            1_100_000_000,
+        );
+        make(&root.join("mtp-Qwen4-35B-A3B-Q4_K.gguf"), 1_500_000_000);
+        make(&root.join("dflash-Qwen4-35B-A3B-Q4_K_M.gguf"), 240_000_000);
+        make(&root.join("mmproj-BF16.gguf"), 900_000_000);
+
+        let models = scan(dir.path());
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].id, "Qwen4-35B-A3B-UD-Q4_K_M");
+        assert!(models[0].path.ends_with("-00001-of-00002.gguf"));
+        assert_eq!(models[0].size_bytes, 3_400_000_000);
+        assert!(models[0].mmproj_path.is_some());
     }
 }
