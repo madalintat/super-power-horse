@@ -36,7 +36,7 @@ async function open(script) {
     class Channel { constructor() { this.onmessage = () => {}; } }
     window.__TAURI__ = { core: { Channel, invoke: async (cmd, args) => {
       window.__calls.push([cmd, args]);
-      if (cmd === 'status') return s.status[Math.min(n++, s.status.length - 1)];
+      if (cmd === 'status') return window.__status ?? s.status[Math.min(n++, s.status.length - 1)];
       if (cmd === 'ask') {
         s.pieces.forEach((p, i) => setTimeout(() => args.on.onmessage(p), 60 * (i + 1)));
         return s.model ?? 'minicpm5-15b-a2.5b';
@@ -348,4 +348,31 @@ test('New starts a fresh conversation, the way out of one grown too long', async
   await page.press('#q', 'Enter');
   await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
   assert.deepEqual((await calls(page, 'ask'))[1][1].messages, [['user', 'second']]);
+});
+
+test('after a download the panel follows the restart and shows the new model', async () => {
+  const page = await openShelf();
+  await page.click('button#more');
+  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
+  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  await small.locator('button:text("Download")').click();
+  const before = (await calls(page, 'models')).length;
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; window.__ch.download.onmessage({ kind: 'Done' }); });
+  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'Adding the new model' }; });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
+  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("Added. It is in Your models")');
+  assert.ok((await calls(page, 'models')).length > before);
+});
+
+test('a restart that fails after a download says why', async () => {
+  const page = await openShelf();
+  await page.click('button#more');
+  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
+  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  await small.locator('button:text("Download")').click();
+  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'x' }; window.__ch.download.onmessage({ kind: 'Done' }); });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { window.__status = { kind: 'Failed', text: 'The engine did not start.' }; });
+  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("The engine did not start.")');
 });

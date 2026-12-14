@@ -126,13 +126,64 @@ fn selftest_step(step: String, app: AppHandle) -> Option<String> {
     selftest()
 }
 
-/// Runs the engine for as long as the app runs: restarts it when asked, stops it on Quit.
+/// Keeps an engine up until Quit: starts it, watches it, starts it again on
+/// Restart. A failure is shown and waits for the next Restart or Quit, so the
+/// app never stops listening. `up(first)` starts one; `check` says if it still runs.
+fn run_engine<E>(
+    msgs: &mpsc::Receiver<Msg>,
+    mut up: impl FnMut(bool) -> Result<E, String>,
+    mut check: impl FnMut(&mut E) -> Result<(), String>,
+    mut status: impl FnMut(Status),
+) {
+    let mut start = |first: bool, status: &mut dyn FnMut(Status)| match up(first) {
+        Ok(e) => {
+            status(Status::Ready);
+            Some(e)
+        }
+        Err(e) => {
+            status(Status::Failed(e));
+            None
+        }
+    };
+    let mut engine = start(true, &mut status);
+    loop {
+        match msgs.recv_timeout(Duration::from_secs(1)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(Err(e)) = engine.as_mut().map(&mut check) {
+                    engine = None;
+                    status(Status::Failed(e));
+                }
+            }
+            Ok(Msg::Restart) => {
+                status(Status::Starting("Adding the new model".into()));
+                drop(engine.take()); // the old engine stops before the new one starts
+                engine = start(false, &mut status);
+            }
+            Ok(Msg::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Runs the engine for as long as the app runs, and stops it on Quit.
 fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<()>) {
     std::thread::spawn(move || {
         let cfg = match config::load_or_create() {
             Ok(c) => c,
             Err(e) => return set_status(&app, Status::Failed(e)),
         };
+        let machine = horse_core::machine::detect();
+        let (gateway, server) = match start::open(&cfg) {
+            Ok(g) => g,
+            Err(e) => return set_status(&app, Status::Failed(e)),
+        };
+        let shared = app.state::<Shared>();
+        *shared.link.lock().unwrap() = Link {
+            port: gateway.port,
+            key: gateway.key.clone(),
+        };
+        let routes = gateway.routes.clone();
+        shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
+        std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
         let mut progress = move |got: u64, total: u64| {
             set_status(
@@ -150,56 +201,25 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
                 set_status(&a3, Status::Starting("Starting the engine".into()));
             }
         };
-        let running = match start::start(&cfg, &mut progress, &mut note) {
-            Ok(r) => r,
-            Err(e) => return set_status(&app, Status::Failed(e)),
-        };
-        let start::Running {
-            mut engine,
-            gateway,
-            server,
-            machine,
-            models,
-        } = running;
-        let shared = app.state::<Shared>();
-        *shared.link.lock().unwrap() = Link {
-            port: gateway.port,
-            key: gateway.key.clone(),
-        };
-        shared
-            .shelf
-            .set(gateway.routes.clone(), &machine, models, &cfg);
-        std::thread::spawn(move || gateway.serve_on(server));
-        set_status(&app, Status::Ready);
         // This thread owns the engine: the engine is told to die with the thread that started it.
-        loop {
-            match msgs.recv_timeout(Duration::from_secs(1)) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Err(e) = engine.check() {
-                        return set_status(&app, Status::Failed(e));
-                    }
-                }
-                Ok(Msg::Restart) => {
-                    set_status(&app, Status::Starting("Adding the new model".into()));
-                    drop(engine);
-                    let cfg = config::load_or_create().unwrap_or(cfg.clone());
-                    let routes = shared.shelf.routes();
-                    match start::bring_up(&cfg, &machine, &routes, &mut |_, _| {}, &mut |_| {}) {
-                        Ok((e, models)) => {
-                            engine = e;
-                            shared.shelf.set(routes.clone(), &machine, models, &cfg);
-                            set_status(&app, Status::Ready);
-                        }
-                        Err(e) => return set_status(&app, Status::Failed(e)),
-                    }
-                }
-                _ => {
-                    drop(engine);
-                    let _ = done.send(());
-                    return;
-                }
-            }
-        }
+        run_engine(
+            &msgs,
+            |first| {
+                // a choice made since the last start counts
+                let cfg = if first {
+                    cfg.clone()
+                } else {
+                    config::load_or_create().unwrap_or(cfg.clone())
+                };
+                let (engine, models) =
+                    start::bring_up(&cfg, &machine, &routes, &mut progress, &mut note)?;
+                shared.shelf.set(routes.clone(), &machine, models, &cfg);
+                Ok(engine)
+            },
+            |e| e.check(),
+            |s| set_status(&app, s),
+        );
+        let _ = done.send(());
     });
 }
 
@@ -383,4 +403,66 @@ fn dirs_config() -> std::path::PathBuf {
         .unwrap_or_else(|| {
             std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fake engine: `up` fails while `fail_up` says so; `check` fails once when told.
+    fn drive(script: Vec<Msg>, ups: Vec<Result<(), String>>) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
+        for m in script {
+            tx.send(m).unwrap();
+        }
+        let mut ups = ups.into_iter();
+        let mut seen = vec![];
+        run_engine(
+            &rx,
+            |_| ups.next().unwrap_or(Ok(())),
+            |_: &mut ()| Ok(()),
+            |s| {
+                seen.push(match s {
+                    Status::Starting(t) => format!("starting {t}"),
+                    Status::Ready => "ready".into(),
+                    Status::Failed(t) => format!("failed {t}"),
+                })
+            },
+        );
+        seen
+    }
+
+    #[test]
+    fn a_failed_restart_can_be_tried_again() {
+        let seen = drive(
+            vec![Msg::Restart, Msg::Restart, Msg::Quit],
+            vec![Ok(()), Err("no".into()), Ok(())],
+        );
+        assert_eq!(
+            seen,
+            [
+                "ready",
+                "starting Adding the new model",
+                "failed no",
+                "starting Adding the new model",
+                "ready"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_first_start_still_listens_for_a_restart_and_quit() {
+        let seen = drive(
+            vec![Msg::Restart, Msg::Quit],
+            vec![Err("No models found".into()), Ok(())],
+        );
+        assert_eq!(
+            seen,
+            [
+                "failed No models found",
+                "starting Adding the new model",
+                "ready"
+            ]
+        );
+    }
 }

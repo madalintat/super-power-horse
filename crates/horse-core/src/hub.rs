@@ -232,6 +232,17 @@ pub fn download_from(
         return Err(format!("\"{}\" is not a model name.", pick.repo));
     }
     let dir = models_dir.join(name);
+    // a file of that name that is not this download is the user's: never replace it
+    for f in &pick.files {
+        let dest = dir.join(base_name(&f.path));
+        if std::fs::metadata(&dest).is_ok_and(|m| m.len() != f.size) {
+            return Err(format!(
+                "{} is already in {} and is a different file. Nothing was changed.",
+                base_name(&f.path),
+                dir.display()
+            ));
+        }
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let mut done = 0u64;
     for f in &pick.files {
@@ -489,6 +500,31 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(stopped, "Stopped.");
+    }
+
+    #[test]
+    fn a_file_already_there_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("models/m-GGUF/m-Q4_K_M.gguf");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, b"the user's own build").unwrap();
+        let p = Pick {
+            repo: "u/m-GGUF".into(),
+            quant: "Q4_K_M".into(),
+            files: vec![f("m-Q4_K_M.gguf", 1.0)],
+            size: 1 << 30,
+            fit: Fit::Fast,
+        };
+        let err = download_from(
+            "http://127.0.0.1:9",
+            &p,
+            &dir.path().join("models"),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(err.contains("already"), "{err}");
+        assert_eq!(std::fs::read(&mine).unwrap(), b"the user's own build");
     }
 
     #[test]

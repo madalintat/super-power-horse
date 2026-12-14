@@ -19,7 +19,11 @@ pub struct Shelf {
     /// (largest graphics card memory, computer memory, models folder)
     room: Mutex<(u64, u64, std::path::PathBuf)>,
     local: Mutex<Vec<LocalModel>>,
-    watching: Mutex<Option<live::Watching>>,
+    /// One live connection per engine start; the panel's latest channel gets the news.
+    watching: Mutex<Option<(usize, live::Watching)>>,
+    /// Counts engine starts.
+    starts: std::sync::atomic::AtomicUsize,
+    listener: Arc<Mutex<Option<Channel<Change>>>>,
     downloading: Mutex<Option<Arc<AtomicBool>>>,
 }
 
@@ -35,6 +39,7 @@ impl Shelf {
         let vram = m.cards.iter().map(|c| c.vram).max().unwrap_or(0);
         *self.room.lock().unwrap() = (vram, m.ram, cfg.models_dir.clone());
         *self.local.lock().unwrap() = local;
+        self.starts.fetch_add(1, Ordering::SeqCst);
     }
     pub fn routes(&self) -> Arc<RwLock<Routes>> {
         self.routes.lock().unwrap().clone()
@@ -123,11 +128,21 @@ pub struct Change {
 /// Sends every change of every model's state until the panel asks again.
 #[tauri::command]
 pub fn watch_models(on: Channel<Change>, state: State<'_, Shared>) {
-    let (port, key) = state.shelf.engine();
+    let shelf = &state.shelf;
+    *shelf.listener.lock().unwrap() = Some(on);
+    let (port, key) = shelf.engine();
+    let start = shelf.starts.load(Ordering::SeqCst);
+    let mut watching = shelf.watching.lock().unwrap();
+    if watching.as_ref().is_some_and(|(s, _)| *s == start) {
+        return;
+    }
+    let listener = shelf.listener.clone();
     let w = live::watch(port, &key, move |id, state| {
-        let _ = on.send(Change { id, state });
+        if let Some(on) = listener.lock().unwrap().as_ref() {
+            let _ = on.send(Change { id, state });
+        }
     });
-    if let Some(old) = state.shelf.watching.lock().unwrap().replace(w) {
+    if let Some((_, old)) = watching.replace((start, w)) {
         old.stop();
     }
 }

@@ -119,6 +119,7 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
         fetching = { repo, kind: 'Done', text: 'Downloaded. Adding it…' };
         busy('fetch', false);
         foot('Downloaded', `${name}. Adding it to the engine`);
+        afterRestart(repo);
       } else {
         fetching = { repo, kind: 'Failed', text: ev.text };
         busy('fetch', false);
@@ -128,6 +129,23 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
     };
     invoke('download', { repo, on }).catch(e => on.onmessage({ kind: 'Failed', text: String(e) }));
     draw();
+  }
+
+  // the engine restarts to add a download: wait for it to come back, then show the model
+  async function afterRestart(repo) {
+    let saw = false;
+    for (let i = 0; i < 1200; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      const s = await invoke('status').catch(() => null);
+      if (s?.kind === 'Starting') { saw = true; continue; }
+      // a restart quicker than our first look still counts after a few seconds
+      if (!saw && i < 20) continue;
+      if (fetching?.repo === repo) {
+        fetching = { repo, kind: s?.kind === 'Failed' ? 'Failed' : 'Done', text: s?.kind === 'Failed' ? s.text : 'Added. It is in Your models' };
+      }
+      await refresh();
+      return;
+    }
   }
 
   async function search(query) {
@@ -142,7 +160,7 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
     if (!found.length) return rows.replaceChildren(el('li', 'note', 'Nothing found. Try another name.'));
     draw();
     for (const f of found) {
-      if (plans[f.repo]) continue;
+      if (plans[f.repo] && !plans[f.repo].error) continue;
       invoke('plan', { repo: f.repo })
         .then(p => { plans[f.repo] = p; }, e => { plans[f.repo] = { error: String(e) }; })
         .finally(() => mode === 'more' && draw());

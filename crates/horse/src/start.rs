@@ -11,8 +11,6 @@ pub struct Running {
     pub engine: Engine,
     pub gateway: Gateway,
     pub server: tiny_http::Server,
-    pub machine: machine::Machine,
-    pub models: Vec<models::LocalModel>,
 }
 
 /// Claims the address first (so a second copy fails at once), then gets the
@@ -23,6 +21,17 @@ pub fn start(
     on_note: &mut dyn FnMut(&str),
 ) -> Result<Running, String> {
     let m = machine::detect();
+    let (gateway, server) = open(cfg)?;
+    let (engine, _) = bring_up(cfg, &m, &gateway.routes, on_progress, on_note)?;
+    Ok(Running {
+        engine,
+        gateway,
+        server,
+    })
+}
+
+/// Claims the address (so a second copy fails at once), with no models yet.
+pub fn open(cfg: &config::Config) -> Result<(Gateway, tiny_http::Server), String> {
     let gateway = Gateway {
         port: cfg.gateway_port,
         key: cfg.key.clone(),
@@ -34,14 +43,7 @@ pub fn start(
             cfg.gateway_port
         )
     })?;
-    let (engine, models) = bring_up(cfg, &m, &gateway.routes, on_progress, on_note)?;
-    Ok(Running {
-        engine,
-        gateway,
-        server,
-        machine: m,
-        models,
-    })
+    Ok((gateway, server))
 }
 
 /// Reads the models, starts the engine with them, waits until it answers, and
