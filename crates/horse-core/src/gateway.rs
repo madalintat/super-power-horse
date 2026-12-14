@@ -95,7 +95,8 @@ pub fn stream_reply(
 /// and that field's value if it had one.
 fn without_field(body: &[u8], boundary: &str, name: &str) -> (Option<String>, Vec<u8>) {
     let delim = format!("--{boundary}").into_bytes();
-    let wanted = format!("name=\"{name}\"");
+    // `; name=`, so a file part with `filename="model"` is not taken for it
+    let wanted = format!("; name=\"{name}\"");
     let mut parts = Vec::new();
     let mut rest = body;
     while let Some(at) = rest.windows(delim.len()).position(|w| w == delim) {
@@ -265,11 +266,16 @@ impl Gateway {
         let mut body = Vec::new();
         if req
             .as_reader()
-            .take(MAX_BODY)
+            .take(MAX_BODY + 1)
             .read_to_end(&mut body)
             .is_err()
         {
             let _ = req.respond(error(400, "The request could not be read."));
+            return;
+        }
+        // cut short, the form would lose its file part and the engine would not say why
+        if body.len() as u64 > MAX_BODY {
+            let _ = req.respond(error(413, "The recording is too big to send in one piece. Use horse listen for long recordings."));
             return;
         }
         let (asked, mut out) = without_field(&body, &boundary, "model");
@@ -336,6 +342,17 @@ impl Gateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_called_model_is_not_the_model_name() {
+        let body = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"model\"\r\n\r\nRIFF\r\n--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nlisten\r\n--b--\r\n";
+        let (asked, out) = without_field(body, "b", "model");
+        assert_eq!(asked.as_deref(), Some("listen"));
+        assert!(
+            String::from_utf8_lossy(&out).contains("RIFF"),
+            "the file stays"
+        );
+    }
     use std::io::Read;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};

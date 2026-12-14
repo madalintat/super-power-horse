@@ -14,7 +14,7 @@ Super Power Horse reads your machine, fetches the right engine for it, finds the
 
 ## What works today
 
-Slices 1, 2 and 3 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, and your models in it.
+Slices 1 to 4 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, Listen, and your models in it.
 
 <img src="docs/design/screens/dropdown-card.png" width="344" align="right" alt="The dropdown after a real answer from a local model: the question, the answer, the pen trace, and the horse standing still">
 
@@ -33,6 +33,8 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 <img src="docs/design/screens/dropdown-draw-pair.png" width="760" alt="Draw, for real on a 4 GB laptop: the sailing boat half hatched in pen at step 4 of 8, then the finished picture">
 
 **Draw.** Choose Draw, describe a picture, press Enter. The drawing engine (the official [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) build, fetched and checked the first time) draws it on your graphics card, and while it does, the sheet hatches the engine's own frames in pen, row by row, darker where the picture is darker; you watch the moon and the mast come up out of the lines. Then the picture itself, saved in `~/Pictures/Super Power Horse`, with Open and Again. A 768 x 768 picture takes about 40 seconds on a 4 GB laptop card; talk models step off the card while it draws, and the drawing engine leaves after five quiet minutes. From a script: `horse draw a red fox asleep in the snow`.
+
+**Listen.** Choose Listen and drop a recording or a video on the panel, or paste where it is. Its words come back as plain text, piece by piece: long recordings are cut in their quiet moments so no word is split, and each piece goes to the speech model (Cohere Transcribe) on your own card. A 72 second video takes about 4 seconds. From a script: `horse listen talk.mp4`, which prints the words. The microphone comes later in this slice.
 
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
@@ -147,9 +149,9 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | | Slice | |
 |---|---|---|
 | ✓ | 1. Core and the local address | Talk, from the command line and any app |
-| ✓ | 2. The dropdown | A panel under your top bar: one box, Ask and Draw today; Listen and Speak as their slices land |
+| ✓ | 2. The dropdown | A panel under your top bar: one box, Ask, Draw and Listen today; Speak when its slice lands |
 | ✓ | 3. Draw | Pictures with stable-diffusion.cpp, hatched in as they form |
-| | 4. Listen | Recordings and the microphone into words |
+| ½ | 4. Listen | Recordings and the microphone into words: recordings today |
 | | 5. The full app | Every conversation, picture and recording as a sheet |
 | ½ | 6. First run | Verified model downloads, sized for the machine: done. Starter packs: next |
 | | 7. Speak | Text read aloud |
@@ -169,14 +171,15 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 112 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown page, 31 tests in a real browser
+cargo test --workspace                          # 139 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown page, 42 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
 tools/check-models.sh target/debug/horse /tmp/shots get:<repo> <id>  # a real download, then the restart
 tools/check-draw.sh target/debug/horse /tmp/shots "a lighthouse at dusk"  # a real picture, step by step
 tools/check-listen.sh target/debug/horse    # a minute of speech (made with piper) back into words
+tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the same, from the panel
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

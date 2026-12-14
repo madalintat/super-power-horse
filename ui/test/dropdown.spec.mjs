@@ -639,3 +639,35 @@ test('a recording given while the engine starts waits for it', async () => {
   await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'), null, { timeout: 5000 });
 });
+
+test('a recording waiting for the engine never takes over a picture asked for after it', async () => {
+  const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
+  await page.click('.pick:text("Listen")');
+  await page.fill('#q', '/home/u/a.ogg');
+  await page.press('#q', 'Enter');
+  await page.click('.pick:text("Draw")');
+  await page.fill('#q', 'a red fox');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'draw'));
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
+  await page.waitForTimeout(1500);
+  assert.equal((await calls(page, 'listen_file')).length, 0);
+  assert.equal(await page.locator('.asked').innerText(), 'a red fox');
+});
+
+test('the newest request wins: a recording given after a waiting question replaces it', async () => {
+  const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
+  await page.fill('#q', 'what is a fox?');
+  await page.press('#q', 'Enter');
+  await page.click('.pick:text("Listen")');
+  await page.fill('#q', '/home/u/a.ogg');
+  await page.press('#q', 'Enter');
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'what is a horse?');
+  await page.press('#q', 'Enter');
+  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'), null, { timeout: 5000 });
+  await page.waitForTimeout(500);
+  assert.equal((await calls(page, 'listen_file')).length, 0);
+  assert.equal((await calls(page, 'ask'))[0][1].messages.at(-1).content ?? (await calls(page, 'ask'))[0][1].messages.at(-1)[1], 'what is a horse?');
+});

@@ -197,12 +197,14 @@ $('.ask').addEventListener('submit', e => {
   if (mode === 'draw') {
     input.value = '';
     pending = null;  // the newer request wins; never answer over a drawing
+    waitingFile = null;
     shelf.hide();
     clearTrace();
     return drawing.start(q);
   }
   drawing.clear();
   input.value = '';
+  waitingFile = null;
   if (status.kind !== 'Ready') {
     pending = q;
     asked.textContent = q;
@@ -220,6 +222,7 @@ let waitingFile = null;      // a recording given before the engine was ready
 function hear(path) {
   if (status.kind !== 'Ready') {
     waitingFile = path;
+    pending = null;  // the newest request wins
     asked.textContent = path.split('/').pop();
     answer.textContent = '';
     show('waiting');
@@ -275,6 +278,7 @@ window.__TAURI__.event?.listen('tauri://drag-drop', e => {
 // a fresh conversation: also the way out of one grown too long for the model
 $('#fresh').addEventListener('click', () => {
   drawing.clear();
+  pending = waitingFile = null;
   messages = [];
   answer.textContent = '';
   asked.textContent = '';

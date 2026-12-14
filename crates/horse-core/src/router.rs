@@ -222,9 +222,12 @@ mod tests {
 
     #[test]
     fn free_port_is_bindable() {
-        let p = free_port();
-        assert!(p > 0);
-        assert!(std::net::TcpListener::bind(("127.0.0.1", p)).is_ok());
+        // tests beside this one open ports too, so one can take it in between
+        let bound = (0..5).any(|_| {
+            let p = free_port();
+            p > 0 && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+        });
+        assert!(bound);
     }
 
     #[test]

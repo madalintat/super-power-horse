@@ -56,10 +56,11 @@ pub fn cut_points(duration: f64, silences: &[(f64, f64)], max: f64) -> Vec<(f64,
     let mut start = 0.0;
     while duration - start > max {
         let limit = start + max;
-        // the middle of the latest silence that starts before the limit, or the limit itself
+        // the middle of the latest silence that starts in this piece, or the limit itself;
+        // a silence the last cut fell in is passed over, so no piece is only silence
         let cut = silences
             .iter()
-            .filter(|(a, _)| *a < limit)
+            .filter(|(a, _)| *a > start && *a < limit)
             .map(|(a, b)| ((a + b.min(duration)) / 2.0).min(limit))
             .filter(|c| *c > start)
             .reduce(f64::max)
@@ -223,6 +224,9 @@ pub fn listen(
         }
         let bytes = std::fs::read(&wav).map_err(|e| e.to_string())?;
         let text = transcribe(port, key, model, &bytes)?;
+        if stop.load(Ordering::SeqCst) {
+            return Err("Stopped.".into());
+        }
         if !text.is_empty() {
             words.push(text);
         }
@@ -269,6 +273,19 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
     fn short_sound_is_one_piece() {
         assert_eq!(cut_points(12.0, &[], 30.0), vec![(0.0, 12.0)]);
         assert!(cut_points(0.0, &[], 30.0).is_empty());
+    }
+
+    #[test]
+    fn no_piece_is_only_a_sliver_of_silence() {
+        // a silence running past the limit, and one at the very start
+        let pieces = cut_points(70.0, &[(0.0, 0.5), (29.0, 35.0)], 30.0);
+        assert!(pieces.iter().all(|(a, b)| b - a >= 1.0), "{pieces:?}");
+        let silent = |(a, b): &(f64, f64)| *a >= 29.0 && *b <= 35.0;
+        assert!(
+            !pieces.iter().any(silent),
+            "a piece of only silence: {pieces:?}"
+        );
+        assert_eq!(pieces.last().unwrap().1, 70.0);
     }
 
     #[test]
@@ -335,6 +352,8 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
                     h.push((head, body));
                     h.len()
                 };
+                // an engine takes a moment; Stop can come meanwhile
+                std::thread::sleep(std::time::Duration::from_millis(100));
                 let _ = req.respond(tiny_http::Response::from_string(format!(
                     r#"{{"text":" piece {n} "}}"#
                 )));
@@ -484,6 +503,42 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
         .unwrap_err();
         assert_eq!(e, "Stopped.");
         assert_eq!(heard.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stop_while_the_only_piece_is_heard_still_stops() {
+        if !ffmpeg() {
+            return eprintln!("skipped: no ffmpeg");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let short = d.path().join("short.wav");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=300:d=5",
+            ])
+            .arg(&short)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (port, heard) = fake();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (s2, h2) = (stop.clone(), heard.0.clone());
+        // Stop is pressed while the engine works on the one piece
+        std::thread::spawn(move || {
+            while h2.lock().unwrap().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            s2.store(true, Ordering::SeqCst);
+        });
+        let r = listen(&short, port, "k", "listen", &mut |_, _| {}, &stop);
+        assert_eq!(r, Err("Stopped.".to_string()));
     }
 
     #[test]
