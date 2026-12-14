@@ -213,6 +213,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "flate2",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

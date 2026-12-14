@@ -5,4 +5,5 @@ pub mod gguf;
 pub mod hardware;
 pub mod machine;
 pub mod models;
+pub mod router;
 pub mod scanner;

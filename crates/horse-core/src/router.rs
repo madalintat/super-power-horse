@@ -1,0 +1,231 @@
+//! The llama.cpp engine as a child process: its preset, its arguments, knowing
+//! when it is ready, and stopping it when we are done.
+use crate::models::LocalModel;
+use std::fmt::Write as _;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use std::time::Instant;
+
+/// A llama.cpp router preset, the same format as `~/.config/llama/models.ini`.
+pub fn render_preset(models: &[LocalModel]) -> String {
+    let mut s = String::from("version = 1\n");
+    for m in models {
+        let _ = write!(s, "\n[{}]\nmodel = {}\n", m.id, m.path.display());
+        if let Some(mm) = &m.mmproj {
+            let _ = writeln!(s, "mmproj = {}", mm.display());
+        }
+        if let Some(c) = m.ctx {
+            let _ = writeln!(s, "c = {c}");
+        }
+        for (k, v) in &m.extra {
+            let _ = writeln!(s, "{k} = {v}");
+        }
+    }
+    s
+}
+
+/// Router flags: loopback only, one model loaded at a time, the memory-saving
+/// defaults, and models unloaded after 10 idle minutes.
+pub fn router_args(preset: &Path, port: u16) -> Vec<String> {
+    [
+        "--models-preset",
+        &preset.to_string_lossy(),
+        "--models-max",
+        "1",
+        "--jinja",
+        "--fit",
+        "on",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--sleep-idle-seconds",
+        "600",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// A port nobody is using right now on 127.0.0.1.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(0)
+}
+
+pub struct Engine {
+    child: Child,
+    pub port: u16,
+    log: PathBuf,
+}
+
+impl Engine {
+    /// Writes `dir/models.ini` and starts the engine with its output in `dir/engine.log`.
+    pub fn start(bin: &Path, models: &[LocalModel], dir: &Path) -> Result<Engine, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let preset = dir.join("models.ini");
+        std::fs::write(&preset, render_preset(models)).map_err(|e| e.to_string())?;
+        let log = dir.join("engine.log");
+        let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let port = free_port();
+        let mut cmd = Command::new(bin);
+        cmd.args(router_args(&preset, port))
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err);
+        // The engine dies with us even if we are killed without a chance to clean up.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not start the engine: {e}"))?;
+        Ok(Engine { child, port, log })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn last_log_lines(&self) -> String {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(10)..].join("\n")
+    }
+
+    /// Waits for `/health` to answer 200, or says plainly why not.
+    pub fn wait_healthy(&mut self, timeout: Duration) -> Result<(), String> {
+        let url = format!("http://127.0.0.1:{}/health", self.port);
+        let start = Instant::now();
+        loop {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return Err(format!(
+                    "The engine stopped before it was ready. Last lines of its log:\n{}",
+                    self.last_log_lines()
+                ));
+            }
+            if ureq::get(&url)
+                .timeout(Duration::from_secs(1))
+                .call()
+                .is_ok_and(|r| r.status() == 200)
+            {
+                return Ok(());
+            }
+            if start.elapsed() >= timeout {
+                return Err(format!(
+                    "The engine did not start in time. Last lines of its log:\n{}",
+                    self.last_log_lines()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fake_bin(dir: &Path, script: &str) -> PathBuf {
+        let p = dir.join("fake-server");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn preset_round_trips_through_parse() {
+        let m = models::parse_preset(include_str!("../tests/fixtures/models.ini"));
+        assert_eq!(models::parse_preset(&render_preset(&m)), m);
+    }
+
+    #[test]
+    fn args_bind_loopback_and_carry_defaults() {
+        let a = router_args(Path::new("/p.ini"), 5000).join(" ");
+        for want in [
+            "--models-preset /p.ini",
+            "--host 127.0.0.1",
+            "--port 5000",
+            "--models-max 1",
+            "--flash-attn on",
+            "--cache-type-k q8_0",
+            "--cache-type-v q8_0",
+            "--jinja",
+            "--fit on",
+            "--sleep-idle-seconds 600",
+        ] {
+            assert!(a.contains(want), "{want}");
+        }
+        assert!(!a.contains("0.0.0.0"));
+    }
+
+    #[test]
+    fn free_port_is_bindable() {
+        let p = free_port();
+        assert!(p > 0);
+        assert!(std::net::TcpListener::bind(("127.0.0.1", p)).is_ok());
+    }
+
+    #[test]
+    fn engine_that_exits_early_reports_its_log() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = Engine::start(&fake_bin(d.path(), "echo boom; exit 1"), &[], d.path()).unwrap();
+        let err = e.wait_healthy(Duration::from_secs(5)).unwrap_err();
+        assert!(err.contains("stopped") && err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn engine_that_never_answers_times_out() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e =
+            Engine::start(&fake_bin(d.path(), "echo waiting; sleep 30"), &[], d.path()).unwrap();
+        let err = e.wait_healthy(Duration::from_secs(1)).unwrap_err();
+        assert!(
+            err.contains("did not start in time") && err.contains("waiting"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn dropping_the_engine_stops_the_process() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Engine::start(&fake_bin(d.path(), "exec sleep 60"), &[], d.path()).unwrap();
+        let pid = e.pid();
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+        drop(e);
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn preset_is_written_next_to_the_log() {
+        let d = tempfile::tempdir().unwrap();
+        let m = models::parse_preset(include_str!("../tests/fixtures/models.ini"));
+        let _e = Engine::start(&fake_bin(d.path(), "exec sleep 5"), &m, d.path()).unwrap();
+        let written = std::fs::read_to_string(d.path().join("models.ini")).unwrap();
+        assert_eq!(models::parse_preset(&written), m);
+    }
+}
