@@ -221,7 +221,7 @@ export function setupFirstRun({ invoke, Channel, busy, foot, onShow = () => {} }
   const card = $('.card'), sheet = $('.first'), can = $('.first .can'), found = $('.first .found');
   const choices = $('.first .choices'), doing = $('.first .doing'), bar = $('.first .bar'), stop = $('.first .halt');
   const licences = $('.first .licences');
-  let data = null, getting = null;
+  let data = null, getting = null, starting = false;
 
   function cost(btn, pack) {
     const left = pack.left < pack.size ? `${gb(pack.left)} left` : gb(pack.size);
@@ -250,6 +250,7 @@ export function setupFirstRun({ invoke, Channel, busy, foot, onShow = () => {} }
   function useFolder(path) {
     invoke('use_folder', { path }).then(() => {
       doing.textContent = 'Starting the models found there…';
+      starting = true;
       busy('first', true);
     }, e => { doing.textContent = String(e); });
   }
@@ -272,6 +273,7 @@ export function setupFirstRun({ invoke, Channel, busy, foot, onShow = () => {} }
       getting = null;
       if (ev.kind === 'Done') {
         doing.textContent = 'Downloaded and checked. Starting the models…';
+        starting = true;
         return foot('Downloaded', 'Starting the models');
       }
       busy('first', false);
@@ -305,10 +307,20 @@ export function setupFirstRun({ invoke, Channel, busy, foot, onShow = () => {} }
       }
       return true;
     },
+    /* the engine could not start the models just fetched or chosen: say why, and offer the choices again */
+    failed(text) {
+      if (!starting) return;
+      starting = false;
+      busy('first', false);
+      doing.textContent = `Could not start the models: ${text}`;
+      foot('Could not start', text);
+      draw();
+    },
     /* the engine is up: the box takes the sheet's place */
     done() {
       if (!api.active) return;
       data = null;
+      starting = false;
       busy('first', false);
       card.dataset.view = 'ask';
     },

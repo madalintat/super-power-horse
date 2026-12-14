@@ -302,11 +302,24 @@ pub(crate) fn fetch(
         if have > 0 {
             req = req.set("Range", &format!("bytes={have}-"));
         }
-        let resp = req
+        let mut resp = req
             .call()
             .map_err(|e| format!("The download failed: {e}"))?;
-        if have > 0 && resp.status() != 206 {
-            // the server sent the whole file again: start the part over
+        let starts = resp
+            .header("Content-Range")
+            .and_then(|r| r.strip_prefix("bytes "))
+            .and_then(|r| r.split('-').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        if have > 0 && !(resp.status() == 206 && starts == Some(have)) {
+            if resp.status() == 206 {
+                // a piece from somewhere else: close it, then ask for the whole file instead
+                drop(resp);
+                resp = ureq::get(url)
+                    .set("User-Agent", "super-power-horse")
+                    .call()
+                    .map_err(|e| format!("The download failed: {e}"))?;
+            }
+            // the whole file comes again: start the part over
             out.set_len(0).map_err(|e| e.to_string())?;
             hash = Sha256::new();
             *done -= have;
@@ -341,7 +354,20 @@ pub(crate) fn fetch(
         return Err(format!("The download of {name} was damaged. Try again."));
     }
     out.sync_all().map_err(|e| e.to_string())?;
-    std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
+    // a link fails if a file appeared at dest during the download, where rename would replace it
+    match std::fs::hard_link(&part, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&part);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "{} is already there. Nothing was changed.",
+                dest.display()
+            ));
+        }
+        // a disk that cannot link (FAT, some network mounts)
+        Err(_) => std::fs::rename(&part, dest).map_err(|e| e.to_string())?,
+    }
     on(*done, total);
     Ok(())
 }
@@ -656,6 +682,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_starts_somewhere_else_keeps_the_download_right() {
+        let body = fake::body(1 << 20);
+        let hub = fake::Hub::lying(body);
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Small-GGUF");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("small-Q4_K_M.gguf.part"), &body[..1000]).unwrap();
+        let out = download_from(
+            &hub.base,
+            &small_pick("u/Small-GGUF", body),
+            dir.path(),
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+    }
+
+    #[test]
     fn a_damaged_part_is_refused_and_removed() {
         let body = fake::body(1 << 20);
         let hub = fake::Hub::start(body, None, true);
@@ -772,6 +817,15 @@ pub(crate) mod fake {
 
     impl Hub {
         pub fn start(body: &'static [u8], cut: Option<usize>, honour: bool) -> Hub {
+            Hub::serve(body, cut, honour, false)
+        }
+
+        /// Answers any range with "206" but sends the file from its start.
+        pub fn lying(body: &'static [u8]) -> Hub {
+            Hub::serve(body, None, true, true)
+        }
+
+        fn serve(body: &'static [u8], cut: Option<usize>, honour: bool, lie: bool) -> Hub {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", l.local_addr().unwrap());
             let seen = Arc::new(Mutex::new(vec![]));
@@ -797,12 +851,18 @@ pub(crate) mod fake {
                         .and_then(|r| r.trim_end_matches('-').parse().ok())
                         .filter(|_| honour)
                         .unwrap_or(0);
-                    let status = if from > 0 {
-                        "206 Partial Content"
-                    } else {
-                        "200 OK"
-                    };
+                    let partial = from > 0;
+                    let from = if lie { 0 } else { from };
                     let rest = &body[from..];
+                    let status = if partial {
+                        format!(
+                            "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
+                            body.len() - 1,
+                            body.len()
+                        )
+                    } else {
+                        "200 OK".to_string()
+                    };
                     let _ = write!(
                         s,
                         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

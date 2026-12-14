@@ -878,6 +878,17 @@ test('get the starter pack: progress in the card, then the box once the models a
   assert.ok(await page.locator('#q').isVisible());
 });
 
+test('the models downloaded but not starting says why, and the buttons come back', async () => {
+  const page = await openFirst();
+  await page.click('#starter');
+  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'Adding the new model' }; window.__ch.get_pack.onmessage({ kind: 'Done' }); });
+  await page.evaluate(() => { window.__status = { kind: 'Failed', text: 'The graphics card is too full.' }; });
+  await page.waitForSelector('.first .doing:text("Could not start the models: The graphics card is too full.")');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Could not start');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+  assert.ok(await page.locator('#starter').isVisible());
+});
+
 test('Stop ends the download, and the next try carries on', async () => {
   const page = await openFirst();
   await page.click('#talk-only');

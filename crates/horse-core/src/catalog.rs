@@ -15,6 +15,18 @@ pub struct File {
     pub path: String,
     pub size: u64,
     pub sha256: String,
+    /// The repo commit the size and checksum were taken at.
+    #[serde(default = "main")]
+    pub revision: String,
+}
+
+fn main() -> String {
+    "main".into()
+}
+
+/// Where a file is fetched from: its pinned commit, never whatever `main` is today.
+fn url(base: &str, f: &File) -> String {
+    format!("{base}/{}/resolve/{}/{}", f.repo, f.revision, f.path)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -222,8 +234,16 @@ pub fn download_from(
             std::fs::create_dir_all(d)
                 .map_err(|e| format!("Could not make {}: {e}", d.display()))?;
         }
-        let url = format!("{base}/{}/resolve/main/{}", f.repo, f.path);
-        hub::fetch(&url, f.size, &f.sha256, dest, &mut done, total, on, stop)?;
+        hub::fetch(
+            &url(base, f),
+            f.size,
+            &f.sha256,
+            dest,
+            &mut done,
+            total,
+            on,
+            stop,
+        )?;
     }
     Ok(())
 }
@@ -270,6 +290,12 @@ mod tests {
             for f in &e.files {
                 assert_eq!(f.sha256.len(), 64, "{} {}", e.id, f.path);
                 assert!(f.size > 0 && f.repo.contains('/'), "{} {}", e.id, f.path);
+                // the checksums were taken at this commit, so a re-upload upstream cannot break them
+                assert_eq!(f.revision.len(), 40, "{} {}", e.id, f.path);
+                assert_eq!(
+                    url("H", f),
+                    format!("H/{}/resolve/{}/{}", f.repo, f.revision, f.path)
+                );
             }
         }
     }
@@ -441,6 +467,7 @@ mod tests {
             path: path.into(),
             size: body.len() as u64,
             sha256: sha(body),
+            revision: "main".into(),
         };
         Entry {
             id: "two".into(),

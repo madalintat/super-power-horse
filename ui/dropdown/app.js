@@ -67,6 +67,7 @@ async function poll() {
     busy('start', false);
     // no model to talk to: the first-run sheet says what to do instead
     if (!(await first.check())) foot('Could not start', status.text);
+    else first.failed(status.text);
     return setTimeout(poll, 2000);
   }
   busy('start', false);
