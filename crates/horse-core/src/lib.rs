@@ -1,6 +1,7 @@
 //! Super Power Horse core: everything below the UI.
 pub mod anthropic;
 pub mod ask;
+pub mod catalog;
 pub mod config;
 pub mod draw;
 pub mod engines;

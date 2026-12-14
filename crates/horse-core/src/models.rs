@@ -111,10 +111,10 @@ fn is_transcriber(m: &LocalModel) -> bool {
     m.id.contains("transcribe") || m.id.contains("whisper")
 }
 
-/// Friendly names to model ids, from a preference list, falling back to the
-/// smallest talk model (`see` only ever maps to a model that reads pictures).
-// shortcut: same preference lists for every machine class; the catalog replaces this in slice 6.
-pub fn default_aliases(_class: MachineClass, models: &[LocalModel]) -> BTreeMap<String, String> {
+/// Friendly names to model ids: known preset ids first, then the class's
+/// catalog models by file name, then the smallest talk model (`see` only ever
+/// maps to a model that reads pictures).
+pub fn default_aliases(class: MachineClass, models: &[LocalModel]) -> BTreeMap<String, String> {
     const CAREFUL: &[&str] = &["qwen3.6-35b-a3b-fast", "qwen3.6-35b-a3b", "gemma-4-26b-a4b"];
     let prefs: [(&str, &[&str], bool); 4] = [
         ("talk", &["minicpm5-15b-a2.5b", "lfm3-1.7b"], false),
@@ -131,9 +131,24 @@ pub fn default_aliases(_class: MachineClass, models: &[LocalModel]) -> BTreeMap<
     let mut out = BTreeMap::new();
     for (alias, ids, needs_eyes) in prefs {
         let ok = |m: &&&LocalModel| !needs_eyes || m.mmproj.is_some();
+        // the catalog's model for this name, known by its file, as the starter pack saves it
+        let from_catalog = || {
+            crate::catalog::starter(class)
+                .into_iter()
+                .filter(|e| e.roles.iter().any(|r| r == alias))
+                .filter_map(|e| e.files.first())
+                .find_map(|f| {
+                    let file = f.path.rsplit('/').next()?;
+                    talkers
+                        .iter()
+                        .filter(ok)
+                        .find(|m| m.path.file_name().is_some_and(|n| n == file))
+                })
+        };
         let pick = ids
             .iter()
             .find_map(|id| talkers.iter().filter(ok).find(|m| m.id == *id))
+            .or_else(from_catalog)
             .or_else(|| talkers.iter().filter(ok).min_by_key(|m| size(m)));
         if let Some(m) = pick {
             out.insert(alias.to_string(), m.id.clone());
@@ -225,6 +240,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["listen"]
         );
+    }
+
+    #[test]
+    fn the_starter_pack_downloaded_gets_the_names_the_catalog_gives_it() {
+        // as the scanner finds a fresh download: ids are file names
+        let m = |dir: &str, file: &str, mmproj: Option<&str>| LocalModel {
+            id: file.trim_end_matches(".gguf").into(),
+            path: PathBuf::from(format!("/m/{dir}/{file}")),
+            mmproj: mmproj.map(|p| PathBuf::from(format!("/m/{dir}/{p}"))),
+            ctx: None,
+            extra: vec![],
+        };
+        let models = vec![
+            m("LFM3-1.7B-GGUF", "LFM3-1.7B-Q8_0.gguf", None),
+            m(
+                "MiniCPM5-15B-A2.5B-GGUF",
+                "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+                None,
+            ),
+            m(
+                "Qwen3.6-35B-A3B-GGUF",
+                "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+                Some("mmproj-F16.gguf"),
+            ),
+        ];
+        let a = default_aliases(MachineClass::Gpu4, &models);
+        assert_eq!(a["talk"], "MiniCPM5-15B-A2.5B-Q4_K_M");
+        assert_eq!(a["talk-careful"], "Qwen3.6-35B-A3B-UD-IQ4_XS");
+        assert_eq!(a["see"], "Qwen3.6-35B-A3B-UD-IQ4_XS");
+        assert_eq!(a["quick"], "LFM3-1.7B-Q8_0");
     }
 
     #[test]
