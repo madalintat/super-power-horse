@@ -10,6 +10,10 @@ use tiny_http::{Header, Method, Request, Response, StatusCode};
 /// Biggest request we accept (pictures arrive base64 inside the JSON).
 const MAX_BODY: u64 = 64 << 20;
 
+/// Friendly names meant for instant answers: sent without a thinking phase
+/// unless the client says otherwise.
+const NO_THINKING: &[&str] = &["quick"];
+
 #[derive(Debug, Clone)]
 pub struct Gateway {
     pub port: u16,
@@ -142,6 +146,15 @@ impl Gateway {
                 return;
             }
         };
+        let asked = v
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if NO_THINKING.contains(&asked.as_str()) && v.get("chat_template_kwargs").is_none() {
+            v["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
         match self.resolve(v.get("model").and_then(Value::as_str)) {
             Ok(id) => v["model"] = json!(id),
             Err(msg) => {
@@ -361,6 +374,37 @@ mod tests {
             upstream_key: String::new(),
         };
         assert!(g.listen().is_err());
+    }
+
+    #[test]
+    fn quick_is_sent_without_thinking() {
+        let (g, up) = start_pair();
+        post(&g, Some(&g.key), r#"{"model":"quick","messages":[]}"#);
+        assert_eq!(
+            up.last_body()["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
+    }
+
+    #[test]
+    fn talk_keeps_thinking() {
+        let (g, up) = start_pair();
+        post(&g, Some(&g.key), CHAT);
+        assert!(up.last_body().get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn client_choice_wins() {
+        let (g, up) = start_pair();
+        post(
+            &g,
+            Some(&g.key),
+            r#"{"model":"quick","chat_template_kwargs":{"enable_thinking":true},"messages":[]}"#,
+        );
+        assert_eq!(
+            up.last_body()["chat_template_kwargs"]["enable_thinking"],
+            true
+        );
     }
 
     #[test]
