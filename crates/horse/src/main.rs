@@ -1,5 +1,11 @@
-//! `horse`: run every kind of AI on this computer. Slice 1 is the command line.
-use horse_core::{config, engines, gateway::Gateway, machine, models, router::Engine};
+//! `horse`: every kind of AI on this computer, from the bar or the command line.
+mod app;
+mod cmd;
+mod panel;
+mod start;
+
+use cmd::Cmd;
+use horse_core::{config, machine, models};
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -36,12 +42,8 @@ fn show_machine() {
     }
 }
 
-fn load_models(cfg: &config::Config) -> (Vec<models::LocalModel>, Vec<String>) {
-    models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists())
-}
-
 fn show_models(cfg: &config::Config) {
-    let (list, notes) = load_models(cfg);
+    let (list, notes) = models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists());
     let aliases =
         config::merged_aliases(cfg, models::default_aliases(machine::detect().class, &list));
     for (alias, id) in &aliases {
@@ -61,33 +63,8 @@ fn show_models(cfg: &config::Config) {
 }
 
 fn serve(cfg: config::Config) -> Result<(), String> {
-    let m = machine::detect();
-    let (list, notes) = load_models(&cfg);
-    for n in &notes {
-        println!("Skipped {n}");
-    }
-    if list.is_empty() {
-        return Err(format!(
-            "No models found in {}. Put a GGUF model there and try again.",
-            cfg.models_dir.display()
-        ));
-    }
-    let mut gw = Gateway {
-        port: cfg.gateway_port,
-        key: cfg.key.clone(),
-        aliases: Default::default(),
-        ids: vec![],
-        upstream: 0,
-        upstream_key: String::new(),
-    };
-    let server = gw.listen().map_err(|e| {
-        format!(
-            "Could not open the address on port {}: {e}. Is horse already running?",
-            cfg.gateway_port
-        )
-    })?;
     let mut downloading = false;
-    let bin = engines::ensure_llama(&m, &mut |done, total| {
+    let mut progress = |done: u64, total: u64| {
         downloading = true;
         print!(
             "\rDownloading the engine: {} of {} MB",
@@ -95,67 +72,46 @@ fn serve(cfg: config::Config) -> Result<(), String> {
             total >> 20
         );
         let _ = std::io::stdout().flush();
-    })?;
-    if downloading {
-        println!();
-    }
-    let mut engine = Engine::start(&bin, &list, &engines::data_root().join("run"))?;
-    println!("Starting the engine...");
-    engine.wait_healthy(Duration::from_secs(60))?;
-
-    gw.aliases = config::merged_aliases(&cfg, models::default_aliases(m.class, &list));
-    gw.ids = list.iter().map(|m| m.id.clone()).collect();
-    gw.upstream = engine.port;
-    gw.upstream_key = engine.key.clone();
-    let (tx, rx) = mpsc::channel::<Result<(), String>>();
-    std::thread::spawn(move || gw.serve_on(server));
+    };
+    let mut note = |n: &str| println!("{n}");
+    let start::Running {
+        mut engine,
+        gateway,
+        server,
+    } = start::start(&cfg, &mut progress, &mut note)?;
+    let port = gateway.port;
+    std::thread::spawn(move || gateway.serve_on(server));
+    let (tx, rx) = mpsc::channel::<()>();
     ctrlc::set_handler(move || {
-        let _ = tx.send(Ok(()));
+        let _ = tx.send(());
     })
     .map_err(|e| e.to_string())?;
-    println!(
-        "Ready at http://127.0.0.1:{}/v1 (key: horse key)",
-        cfg.gateway_port
-    );
-
+    println!("Ready at http://127.0.0.1:{port}/v1 (key: horse key)");
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(r) => {
-                println!("\nStopping the engine.");
-                return r; // engine is dropped here, which stops it
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => engine.check()?,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            _ => {
+                println!("\nStopping the engine.");
+                return Ok(()); // the engine is dropped here, which stops it
+            }
         }
     }
 }
 
 fn main() -> ExitCode {
-    let cmd = std::env::args().nth(1).unwrap_or_default();
-    let result = match cmd.as_str() {
-        "machine" => {
-            show_machine();
-            Ok(())
+    let args: Vec<String> = std::env::args().collect();
+    let result = cmd::parse(&args).and_then(|c| {
+        match c {
+            Cmd::App => app::run(false),
+            Cmd::Toggle => app::run(true),
+            Cmd::Help => println!("{}", cmd::USAGE),
+            Cmd::Machine => show_machine(),
+            Cmd::Models => show_models(&config::load_or_create()?),
+            Cmd::Key => println!("{}", config::load_or_create()?.key),
+            Cmd::Serve => serve(config::load_or_create()?)?,
         }
-        "models" | "key" | "serve" => match config::load_or_create() {
-            Err(e) => Err(e),
-            Ok(cfg) => match cmd.as_str() {
-                "models" => {
-                    show_models(&cfg);
-                    Ok(())
-                }
-                "key" => {
-                    println!("{}", cfg.key);
-                    Ok(())
-                }
-                _ => serve(cfg),
-            },
-        },
-        _ => {
-            println!("Usage: horse <command>\n\n  machine   what this computer has\n  models    the models here and their names\n  key       the key other apps need\n  serve     run the models at http://127.0.0.1:4321/v1");
-            Ok(())
-        }
-    };
+        Ok(())
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

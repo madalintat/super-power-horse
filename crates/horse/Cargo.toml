@@ -1,11 +1,20 @@
 [package]
 name = "horse"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 horse-core = { path = "../horse-core" }
 ctrlc = "3"
+serde = { version = "1", features = ["derive"] }
+tiny_http = "0.12"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+gtk = "0.18"
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 serde_json = "1"

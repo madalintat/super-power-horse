@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The panel's page may call the app's own commands.",
+  "windows": ["panel"],
+  "permissions": ["core:default"]
+}

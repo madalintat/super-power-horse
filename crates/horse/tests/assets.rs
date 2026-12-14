@@ -10,7 +10,9 @@ fn frames_json_has_twelve_traced_frames() {
     let text = std::fs::read_to_string(assets().join("frames.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     for k in 1..=12 {
-        let pts = v[k.to_string()]["pts"].as_array().unwrap_or_else(|| panic!("frame {k} missing"));
+        let pts = v[k.to_string()]["pts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("frame {k} missing"));
         assert!(pts.len() >= 100, "frame {k} has {} points", pts.len());
     }
 }
