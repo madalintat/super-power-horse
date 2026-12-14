@@ -115,6 +115,14 @@ fn read_value<R: Read>(r: &mut R, t: u32) -> Option<Val> {
         9 => {
             let et = read_u32(r)?;
             let n = read_u64(r)?;
+            // per-layer counts (hybrid models' kv heads): the largest is what memory needs
+            if matches!(et, 4 | 5) {
+                let mut max = 0;
+                for _ in 0..n {
+                    max = max.max(read_u32(r)?);
+                }
+                return Some(Val::U32(max));
+            }
             if let Some(sz) = fixed_size(et) {
                 skip_n(r, n.checked_mul(sz)?)?;
             } else {
@@ -223,6 +231,32 @@ mod tests {
         assert_eq!(info.n_ctx_train, 2048);
         assert_eq!(info.n_kv_heads, 2);
         assert_eq!(info.head_dim, 8); // embedding_length 64 / head_count 8
+    }
+
+    #[test]
+    fn per_layer_head_counts_take_the_largest() {
+        // LFM3 and other hybrids list kv heads per layer, 0 for layers without attention
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&5u64.to_le_bytes());
+        kv_str(&mut out, "general.architecture", "lfm3");
+        kv_u32(&mut out, "lfm3.block_count", 3);
+        kv_u32(&mut out, "lfm3.context_length", 4096);
+        put_str(&mut out, "lfm3.attention.head_count_kv");
+        out.extend_from_slice(&9u32.to_le_bytes()); // ARRAY
+        out.extend_from_slice(&4u32.to_le_bytes()); // of UINT32
+        out.extend_from_slice(&3u64.to_le_bytes());
+        for v in [0u32, 4, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        kv_u32(&mut out, "lfm3.attention.key_length", 128);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.gguf");
+        std::fs::write(&p, out).unwrap();
+        let info = read_info(&p).unwrap();
+        assert_eq!((info.n_kv_heads, info.head_dim), (4, 128));
     }
 
     #[test]
