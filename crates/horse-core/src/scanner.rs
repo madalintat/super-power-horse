@@ -95,7 +95,10 @@ mod tests {
         let root = dir.path();
         make(&root.join("chat/Qwen3-4B-Q4_K_M.gguf"), 2_400_000_000);
         make(&root.join("vision/MiniCPM-V-4.6-Q4_K_M.gguf"), 530_000_000);
-        make(&root.join("vision/mmproj-MiniCPM-V-4.6-Q8_0.gguf"), 730_000_000);
+        make(
+            &root.join("vision/mmproj-MiniCPM-V-4.6-Q8_0.gguf"),
+            730_000_000,
+        );
         make(&root.join("vision/notes.txt"), 3);
 
         let mut models = scan(root);
@@ -108,7 +111,11 @@ mod tests {
         assert_eq!(chat.mmproj_path, None);
 
         let vision = models.iter().find(|m| m.group == "vision").unwrap();
-        assert!(vision.mmproj_path.as_ref().unwrap().ends_with("mmproj-MiniCPM-V-4.6-Q8_0.gguf"));
+        assert!(vision
+            .mmproj_path
+            .as_ref()
+            .unwrap()
+            .ends_with("mmproj-MiniCPM-V-4.6-Q8_0.gguf"));
     }
 
     #[test]

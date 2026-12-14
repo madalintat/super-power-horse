@@ -56,8 +56,8 @@ fn fixed_size(t: u32) -> Option<u64> {
     match t {
         0 | 1 | 7 => Some(1), // u8, i8, bool
         2 | 3 => Some(2),     // u16, i16
-        4..=6 => Some(4), // u32, i32, f32
-        10..=12 => Some(8), // u64, i64, f64
+        4..=6 => Some(4),     // u32, i32, f32
+        10..=12 => Some(8),   // u64, i64, f64
         _ => None,
     }
 }
@@ -179,7 +179,6 @@ pub fn kv_bytes_per_token(info: &GgufInfo) -> u64 {
     4 * info.n_layers as u64 * info.n_kv_heads as u64 * info.head_dim as u64
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +219,10 @@ mod tests {
     fn reads_synthetic_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("m.gguf");
-        std::fs::File::create(&p).unwrap().write_all(&synthetic_gguf()).unwrap();
+        std::fs::File::create(&p)
+            .unwrap()
+            .write_all(&synthetic_gguf())
+            .unwrap();
         let info = read_info(&p).unwrap();
         assert_eq!(info.n_layers, 4);
         assert_eq!(info.n_ctx_train, 2048);
@@ -238,7 +240,12 @@ mod tests {
 
     #[test]
     fn kv_bytes_per_token_math() {
-        let info = GgufInfo { n_layers: 4, n_ctx_train: 2048, n_kv_heads: 2, head_dim: 8 };
+        let info = GgufInfo {
+            n_layers: 4,
+            n_ctx_train: 2048,
+            n_kv_heads: 2,
+            head_dim: 8,
+        };
         // 4 * 4 * 2 * 8 = 256 bytes/token
         assert_eq!(kv_bytes_per_token(&info), 256);
     }

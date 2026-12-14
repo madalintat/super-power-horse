@@ -1,0 +1,221 @@
+//! The models this computer already has: read from a llama.cpp router preset
+//! (`models.ini`) and from a models folder, plus the friendly names
+//! (`talk`, `talk-careful`, `see`, `quick`) the gateway answers to.
+use crate::machine::MachineClass;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalModel {
+    pub id: String,
+    pub path: PathBuf,
+    pub mmproj: Option<PathBuf>,
+    pub ctx: Option<u32>,
+    /// Other preset keys, kept verbatim and in order (e.g. chat-template-kwargs).
+    pub extra: Vec<(String, String)>,
+}
+
+/// Models in a llama.cpp router preset. Skips `[*]` and sections without `model`.
+pub fn parse_preset(text: &str) -> Vec<LocalModel> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, Vec<(String, String)>)> = None;
+    let mut flush = |cur: &mut Option<(String, Vec<(String, String)>)>| {
+        if let Some((id, kv)) = cur.take() {
+            let mut m = LocalModel {
+                id,
+                path: PathBuf::new(),
+                mmproj: None,
+                ctx: None,
+                extra: vec![],
+            };
+            let mut has_model = false;
+            for (k, v) in kv {
+                match k.as_str() {
+                    "model" => {
+                        m.path = v.into();
+                        has_model = true;
+                    }
+                    "mmproj" => m.mmproj = Some(v.into()),
+                    "c" | "ctx-size" => m.ctx = v.parse().ok(),
+                    _ => m.extra.push((k, v)),
+                }
+            }
+            if has_model && m.id != "*" {
+                out.push(m);
+            }
+        }
+    };
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(id) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            flush(&mut cur);
+            cur = Some((id.trim().to_string(), vec![]));
+        } else if let (Some((_, kv)), Some((k, v))) = (cur.as_mut(), line.split_once('=')) {
+            kv.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    flush(&mut cur);
+    out
+}
+
+/// Preset entries first (skipping ones whose files are gone, with a plain
+/// note), then GGUF files in `models_dir` that no preset entry uses.
+pub fn import(
+    preset: Option<&Path>,
+    models_dir: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+) -> (Vec<LocalModel>, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut models: Vec<LocalModel> = preset
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_preset(&t))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            let ok = exists(&m.path) && m.mmproj.as_deref().is_none_or(exists);
+            if !ok {
+                notes.push(format!("{}: file is gone, skipped", m.id));
+            }
+            ok
+        })
+        .collect();
+    let used: Vec<PathBuf> = models
+        .iter()
+        .flat_map(|m| std::iter::once(m.path.clone()).chain(m.mmproj.clone()))
+        .collect();
+    for s in crate::scanner::scan(models_dir) {
+        let path = PathBuf::from(&s.path);
+        // Projector files and non-text GGUFs (picture models) are not talk models.
+        if used.contains(&path)
+            || s.id.contains("mmproj")
+            || crate::gguf::read_info(&path).is_none()
+        {
+            continue;
+        }
+        if models.iter().all(|m| m.id != s.id) {
+            models.push(LocalModel {
+                id: s.id,
+                path,
+                mmproj: s.mmproj_path.map(PathBuf::from),
+                ctx: None,
+                extra: vec![],
+            });
+        }
+    }
+    (models, notes)
+}
+
+fn is_transcriber(m: &LocalModel) -> bool {
+    m.id.contains("transcribe") || m.id.contains("whisper")
+}
+
+/// Friendly names to model ids, from a preference list, falling back to the
+/// smallest talk model (`see` only ever maps to a model that reads pictures).
+// shortcut: same preference lists for every machine class; the catalog replaces this in slice 6.
+pub fn default_aliases(_class: MachineClass, models: &[LocalModel]) -> BTreeMap<String, String> {
+    const CAREFUL: &[&str] = &["qwen3.6-35b-a3b-fast", "qwen3.6-35b-a3b", "gemma-4-26b-a4b"];
+    let prefs: [(&str, &[&str], bool); 4] = [
+        ("talk", &["minicpm5-15b-a2.5b", "lfm3-1.7b"], false),
+        ("talk-careful", CAREFUL, false),
+        ("see", CAREFUL, true),
+        ("quick", &["lfm3-1.7b", "nanbeige-3b"], false),
+    ];
+    let talkers: Vec<&LocalModel> = models.iter().filter(|m| !is_transcriber(m)).collect();
+    let size = |m: &LocalModel| {
+        std::fs::metadata(&m.path)
+            .map(|x| x.len())
+            .unwrap_or(u64::MAX)
+    };
+    let mut out = BTreeMap::new();
+    for (alias, ids, needs_eyes) in prefs {
+        let ok = |m: &&&LocalModel| !needs_eyes || m.mmproj.is_some();
+        let pick = ids
+            .iter()
+            .find_map(|id| talkers.iter().filter(ok).find(|m| m.id == *id))
+            .or_else(|| talkers.iter().filter(ok).min_by_key(|m| size(m)));
+        if let Some(m) = pick {
+            out.insert(alias.to_string(), m.id.clone());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INI: &str = include_str!("../tests/fixtures/models.ini");
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn preset_reads_models_and_keeps_extras() {
+        let m = parse_preset(INI);
+        let q = m.iter().find(|m| m.id == "qwen3.6-35b-a3b-fast").unwrap();
+        assert!(q
+            .extra
+            .iter()
+            .any(|(k, v)| k == "chat-template-kwargs" && v == r#"{"enable_thinking":false}"#));
+        assert_eq!(q.ctx, Some(32768));
+        assert!(m
+            .iter()
+            .any(|m| m.id == "gemma-4-26b-a4b" && m.mmproj.is_some()));
+        assert!(m.iter().all(|m| m.id != "*"));
+        assert_eq!(m.len(), 8);
+    }
+
+    #[test]
+    fn missing_files_are_skipped_with_a_note() {
+        let (m, notes) = import(
+            Some(&fixture("models.ini")),
+            Path::new("/nonexistent"),
+            &|p| !p.to_string_lossy().contains("Nanbeige"),
+        );
+        assert!(m.iter().all(|m| m.id != "nanbeige-3b"));
+        assert!(m.iter().any(|m| m.id == "lfm3-1.7b"));
+        assert!(notes.iter().any(|n| n.starts_with("nanbeige-3b:")));
+    }
+
+    #[test]
+    fn no_preset_is_fine() {
+        let (m, notes) = import(None, Path::new("/nonexistent"), &|_| true);
+        assert!(m.is_empty() && notes.is_empty());
+    }
+
+    #[test]
+    fn gpu4_aliases_pick_the_measured_defaults() {
+        let a = default_aliases(MachineClass::Gpu4, &parse_preset(INI));
+        assert_eq!(a["talk"], "minicpm5-15b-a2.5b");
+        assert_eq!(a["talk-careful"], "qwen3.6-35b-a3b-fast");
+        assert_eq!(a["see"], "qwen3.6-35b-a3b-fast");
+        assert_eq!(a["quick"], "lfm3-1.7b");
+    }
+
+    #[test]
+    fn aliases_fall_back_to_what_exists() {
+        let only: Vec<LocalModel> = parse_preset(INI)
+            .into_iter()
+            .filter(|m| m.id == "lfm3-1.7b" || m.id.starts_with("cohere"))
+            .collect();
+        let a = default_aliases(MachineClass::Gpu4, &only);
+        assert_eq!(a["talk"], "lfm3-1.7b");
+        assert_eq!(a["quick"], "lfm3-1.7b");
+        assert_eq!(a["talk-careful"], "lfm3-1.7b");
+        assert!(!a.contains_key("see"));
+    }
+
+    #[test]
+    fn transcription_model_is_never_a_talk_alias() {
+        let only: Vec<LocalModel> = parse_preset(INI)
+            .into_iter()
+            .filter(|m| m.id.starts_with("cohere"))
+            .collect();
+        assert!(default_aliases(MachineClass::Gpu4, &only).is_empty());
+    }
+}

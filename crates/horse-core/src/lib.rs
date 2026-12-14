@@ -2,5 +2,6 @@
 pub mod fit;
 pub mod gguf;
 pub mod hardware;
-pub mod scanner;
 pub mod machine;
+pub mod models;
+pub mod scanner;

@@ -68,7 +68,10 @@ impl Hardware {
 pub fn total_ram_bytes() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        let out = Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     }
     #[cfg(target_os = "linux")]
@@ -177,37 +180,55 @@ mod tests {
 
     #[test]
     fn apple_silicon_fast_budget_is_70_percent() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::AppleSilicon };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::AppleSilicon,
+        };
         assert_eq!(hw.fast_budget(), ram() / 100 * 70);
     }
 
     #[test]
     fn apple_silicon_usable_ceiling_is_90_percent() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::AppleSilicon };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::AppleSilicon,
+        };
         assert_eq!(hw.usable_ceiling(), ram() / 100 * 90);
     }
 
     #[test]
     fn nvidia_fast_budget_reserves_512_mib() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::Nvidia { vram: 12 * GIB } };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::Nvidia { vram: 12 * GIB },
+        };
         assert_eq!(hw.fast_budget(), 12 * GIB - 512 * MIB);
     }
 
     #[test]
     fn nvidia_usable_ceiling_is_total_ram() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::Nvidia { vram: 12 * GIB } };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::Nvidia { vram: 12 * GIB },
+        };
         assert_eq!(hw.usable_ceiling(), ram());
     }
 
     #[test]
     fn nvidia_fast_budget_saturates_on_tiny_card() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::Nvidia { vram: 256 * MIB } };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::Nvidia { vram: 256 * MIB },
+        };
         assert_eq!(hw.fast_budget(), 0);
     }
 
     #[test]
     fn cpu_has_no_fast_path() {
-        let hw = Hardware { total_ram: ram(), gpu: GpuKind::Cpu };
+        let hw = Hardware {
+            total_ram: ram(),
+            gpu: GpuKind::Cpu,
+        };
         assert_eq!(hw.fast_budget(), 0);
         assert_eq!(hw.usable_ceiling(), ram() / 100 * 90);
     }
@@ -215,14 +236,29 @@ mod tests {
     #[test]
     fn labels_read_clearly() {
         assert_eq!(
-            Hardware { total_ram: ram(), gpu: GpuKind::AppleSilicon }.gpu_label(),
+            Hardware {
+                total_ram: ram(),
+                gpu: GpuKind::AppleSilicon
+            }
+            .gpu_label(),
             "Apple Silicon"
         );
         assert_eq!(
-            Hardware { total_ram: ram(), gpu: GpuKind::Nvidia { vram: 12 * GIB } }.gpu_label(),
+            Hardware {
+                total_ram: ram(),
+                gpu: GpuKind::Nvidia { vram: 12 * GIB }
+            }
+            .gpu_label(),
             "NVIDIA (12 GB)"
         );
-        assert_eq!(Hardware { total_ram: ram(), gpu: GpuKind::Cpu }.gpu_label(), "CPU");
+        assert_eq!(
+            Hardware {
+                total_ram: ram(),
+                gpu: GpuKind::Cpu
+            }
+            .gpu_label(),
+            "CPU"
+        );
     }
 
     #[test]

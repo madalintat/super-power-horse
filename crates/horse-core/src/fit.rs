@@ -101,7 +101,12 @@ pub fn classify(needed: u64, hw: &Hardware) -> Verdict {
 /// the fixed (non-KV) cost, rounded down to a 256-token step and capped at the
 /// model's native training context. Zero when the fixed cost alone busts the
 /// budget, or when no usable 256-token block fits.
-pub fn max_ctx_for_budget(fixed_bytes: u64, kv_per_token: u64, budget: u64, native_ctx: u32) -> u32 {
+pub fn max_ctx_for_budget(
+    fixed_bytes: u64,
+    kv_per_token: u64,
+    budget: u64,
+    native_ctx: u32,
+) -> u32 {
     if kv_per_token == 0 {
         return native_ctx; // no per-token cost: native context is free re: KV
     }
@@ -144,24 +149,43 @@ mod tests {
 
     fn info() -> GgufInfo {
         // 32 layers, 8 KV heads, head_dim 128: a Llama-3-8B-shaped model.
-        GgufInfo { n_layers: 32, n_ctx_train: 8192, n_kv_heads: 8, head_dim: 128 }
+        GgufInfo {
+            n_layers: 32,
+            n_ctx_train: 8192,
+            n_kv_heads: 8,
+            head_dim: 128,
+        }
     }
 
     #[test]
     fn kv_q8_is_half_of_gguf_f16() {
         // The serving (q8_0) cost is exactly half the f16 size gguf reports.
         let i = info();
-        assert_eq!(kv_bytes_per_token_q8(&i) * 2, crate::gguf::kv_bytes_per_token(&i));
+        assert_eq!(
+            kv_bytes_per_token_q8(&i) * 2,
+            crate::gguf::kv_bytes_per_token(&i)
+        );
     }
 
     fn mem() -> ModelMem {
-        ModelMem { weights: 5 * GIB, mmproj: 0, kv_per_token: 131_072 }
+        ModelMem {
+            weights: 5 * GIB,
+            mmproj: 0,
+            kv_per_token: 131_072,
+        }
     }
 
     #[test]
     fn estimate_includes_all_terms() {
-        let m = ModelMem { weights: 4 * GIB, mmproj: GIB, kv_per_token: 1000 };
-        assert_eq!(estimate_bytes(&m, 2000), 4 * GIB + GIB + overhead_bytes() + 2_000_000);
+        let m = ModelMem {
+            weights: 4 * GIB,
+            mmproj: GIB,
+            kv_per_token: 1000,
+        };
+        assert_eq!(
+            estimate_bytes(&m, 2000),
+            4 * GIB + GIB + overhead_bytes() + 2_000_000
+        );
     }
 
     #[test]
@@ -175,17 +199,29 @@ mod tests {
     #[test]
     fn estimate_zero_ctx_is_fixed_cost() {
         let m = mem();
-        assert_eq!(estimate_bytes(&m, 0), m.weights + m.mmproj + overhead_bytes());
+        assert_eq!(
+            estimate_bytes(&m, 0),
+            m.weights + m.mmproj + overhead_bytes()
+        );
     }
 
     fn apple(ram: u64) -> Hardware {
-        Hardware { total_ram: ram, gpu: GpuKind::AppleSilicon }
+        Hardware {
+            total_ram: ram,
+            gpu: GpuKind::AppleSilicon,
+        }
     }
     fn nvidia(ram: u64, vram: u64) -> Hardware {
-        Hardware { total_ram: ram, gpu: GpuKind::Nvidia { vram } }
+        Hardware {
+            total_ram: ram,
+            gpu: GpuKind::Nvidia { vram },
+        }
     }
     fn cpu(ram: u64) -> Hardware {
-        Hardware { total_ram: ram, gpu: GpuKind::Cpu }
+        Hardware {
+            total_ram: ram,
+            gpu: GpuKind::Cpu,
+        }
     }
 
     #[test]
@@ -242,7 +278,11 @@ mod tests {
     #[test]
     fn recommend_flags_smaller_quant_when_weights_bust_machine() {
         // 30 GiB of weights on a 16 GiB Mac: even empty context will not fit.
-        let m = ModelMem { weights: 30 * GIB, mmproj: 0, kv_per_token: 131_072 };
+        let m = ModelMem {
+            weights: 30 * GIB,
+            mmproj: 0,
+            kv_per_token: 131_072,
+        };
         let r = recommend(&m, 8192, &apple(16 * GIB));
         assert_eq!(r.usable_ctx, 0);
         assert!(r.needs_smaller_quant);

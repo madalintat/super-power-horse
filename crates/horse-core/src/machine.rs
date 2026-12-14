@@ -65,16 +65,25 @@ fn vendor_of(id: &str) -> Vendor {
 /// normally /sys/class/drm). AMD exposes its VRAM there; others do not.
 pub fn read_drm(root: &Path) -> Vec<(Vendor, Option<u64>)> {
     let mut names: Vec<String> = std::fs::read_dir(root)
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
         .unwrap_or_default();
-    names.retain(|n| n.strip_prefix("card").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())));
+    names.retain(|n| {
+        n.strip_prefix("card")
+            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+    });
     names.sort();
     names
         .iter()
         .filter_map(|n| {
             let dev = root.join(n).join("device");
             let vendor = vendor_of(&std::fs::read_to_string(dev.join("vendor")).ok()?);
-            let vram = std::fs::read_to_string(dev.join("mem_info_vram_total")).ok().and_then(|v| v.trim().parse().ok());
+            let vram = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+                .ok()
+                .and_then(|v| v.trim().parse().ok());
             Some((vendor, vram))
         })
         .collect()
@@ -104,10 +113,17 @@ pub fn parse_foreign_vram(csv: &str, own_pids: &[u32]) -> u64 {
         .sum()
 }
 
-pub fn cards_from(drm: &[(Vendor, Option<u64>)], nvidia: Option<&(String, u64, String)>) -> Vec<Card> {
+pub fn cards_from(
+    drm: &[(Vendor, Option<u64>)],
+    nvidia: Option<&(String, u64, String)>,
+) -> Vec<Card> {
     drm.iter()
         .map(|&(vendor, vram)| match (vendor, nvidia) {
-            (Vendor::Nvidia, Some((name, v, _))) => Card { vendor, name: name.clone(), vram: *v },
+            (Vendor::Nvidia, Some((name, v, _))) => Card {
+                vendor,
+                name: name.clone(),
+                vram: *v,
+            },
             _ => Card {
                 vendor,
                 name: match vendor {
@@ -142,23 +158,42 @@ pub fn class_for(cards: &[Card], total_ram: u64) -> MachineClass {
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(cmd).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Card memory other programs hold right now (0 without an NVIDIA card).
 pub fn foreign_vram(own_pids: &[u32]) -> u64 {
-    run("nvidia-smi", &["--query-compute-apps=pid,used_memory", "--format=csv,noheader"])
-        .map(|s| parse_foreign_vram(&s, own_pids))
-        .unwrap_or(0)
+    run(
+        "nvidia-smi",
+        &[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader",
+        ],
+    )
+    .map(|s| parse_foreign_vram(&s, own_pids))
+    .unwrap_or(0)
 }
 
 pub fn detect() -> Machine {
     let hw = crate::hardware::detect();
-    let nv = run("nvidia-smi", &["--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"])
-        .and_then(|s| parse_nvidia_gpu(&s));
+    let nv = run(
+        "nvidia-smi",
+        &[
+            "--query-gpu=name,memory.total,driver_version",
+            "--format=csv,noheader",
+        ],
+    )
+    .and_then(|s| parse_nvidia_gpu(&s));
     let cards = cards_from(&read_drm(Path::new("/sys/class/drm")), nv.as_ref());
     let class = class_for(&cards, hw.total_ram);
-    Machine { hw, cards, nvidia_driver: nv.map(|n| n.2), class }
+    Machine {
+        hw,
+        cards,
+        nvidia_driver: nv.map(|n| n.2),
+        class,
+    }
 }
 
 #[cfg(test)]
@@ -185,8 +220,16 @@ mod tests {
 
     fn cards_4gb() -> Vec<Card> {
         vec![
-            Card { vendor: Vendor::Nvidia, name: "NVIDIA RTX A1000 Laptop GPU".into(), vram: 4096 << 20 },
-            Card { vendor: Vendor::Intel, name: "Intel graphics".into(), vram: 0 },
+            Card {
+                vendor: Vendor::Nvidia,
+                name: "NVIDIA RTX A1000 Laptop GPU".into(),
+                vram: 4096 << 20,
+            },
+            Card {
+                vendor: Vendor::Intel,
+                name: "Intel graphics".into(),
+                vram: 0,
+            },
         ]
     }
 
@@ -208,7 +251,10 @@ mod tests {
     #[test]
     fn nvidia_card_takes_name_and_vram_from_nvidia_smi() {
         let nv = parse_nvidia_gpu(include_str!("../tests/fixtures/nvidia-smi-gpu.csv"));
-        let cards = cards_from(&[(Vendor::Nvidia, None), (Vendor::Intel, None)], nv.as_ref());
+        let cards = cards_from(
+            &[(Vendor::Nvidia, None), (Vendor::Intel, None)],
+            nv.as_ref(),
+        );
         assert_eq!(cards[0].name, "NVIDIA RTX A1000 Laptop GPU");
         assert_eq!(cards[0].vram, 4096 << 20);
         assert_eq!(cards[1].vendor, Vendor::Intel);
@@ -218,15 +264,25 @@ mod tests {
     fn nvidia_gpu_line_parses() {
         assert_eq!(
             parse_nvidia_gpu("NVIDIA RTX A1000 Laptop GPU, 4096 MiB, 620.85.02\n"),
-            Some(("NVIDIA RTX A1000 Laptop GPU".into(), 4096 * 1024 * 1024, "620.85.02".into()))
+            Some((
+                "NVIDIA RTX A1000 Laptop GPU".into(),
+                4096 * 1024 * 1024,
+                "620.85.02".into()
+            ))
         );
         assert_eq!(parse_nvidia_gpu(""), None);
     }
 
     #[test]
     fn foreign_vram_ignores_own_pids() {
-        assert_eq!(parse_foreign_vram("934599, 2246 MiB\n42, 100 MiB\n", &[42]), 2246 * 1024 * 1024);
-        assert_eq!(parse_foreign_vram(include_str!("../tests/fixtures/nvidia-smi-apps.csv"), &[]), 2246 << 20);
+        assert_eq!(
+            parse_foreign_vram("934599, 2246 MiB\n42, 100 MiB\n", &[42]),
+            2246 * 1024 * 1024
+        );
+        assert_eq!(
+            parse_foreign_vram(include_str!("../tests/fixtures/nvidia-smi-apps.csv"), &[]),
+            2246 << 20
+        );
     }
 
     #[test]
@@ -237,7 +293,13 @@ mod tests {
 
     #[test]
     fn bigger_cards_get_bigger_classes() {
-        let card = |g: u64| vec![Card { vendor: Vendor::Amd, name: "x".into(), vram: g * GIB }];
+        let card = |g: u64| {
+            vec![Card {
+                vendor: Vendor::Amd,
+                name: "x".into(),
+                vram: g * GIB,
+            }]
+        };
         assert_eq!(class_for(&card(8), 16 * GIB), MachineClass::Gpu8);
         assert_eq!(class_for(&card(24), 16 * GIB), MachineClass::Gpu12Plus);
     }
@@ -249,7 +311,11 @@ mod tests {
 
     #[test]
     fn integrated_intel_only_counts_as_no_card() {
-        let intel = vec![Card { vendor: Vendor::Intel, name: "i".into(), vram: 0 }];
+        let intel = vec![Card {
+            vendor: Vendor::Intel,
+            name: "i".into(),
+            vram: 0,
+        }];
         assert_eq!(class_for(&intel, 32 * GIB), MachineClass::Cpu16Plus);
     }
 }
