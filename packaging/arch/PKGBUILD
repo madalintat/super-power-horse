@@ -6,11 +6,12 @@ pkgdesc='Every kind of AI, running on your own computer: talk, draw, listen, rea
 arch=('x86_64')
 url='https://github.com/madalintat/super-power-horse'
 license=('MIT')
+# libayatana-appindicator is loaded at run time for the tray icon
 depends=('webkit2gtk-4.1' 'gtk3' 'gtk-layer-shell' 'libayatana-appindicator'
-         'cairo' 'gdk-pixbuf2' 'glib2' 'pango' 'libsoup3' 'openssl' 'gcc-libs' 'glibc')
+         'cairo' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'dbus' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'git')
 optdepends=('ffmpeg: recordings and videos into words'
-            'pipewire: Read aloud and Talk (pw-play)'
+            'pipewire-audio: Read aloud and Talk (pw-play)'
             'xdg-utils: open pictures and folders'
             'nvidia-utils: find an NVIDIA graphics card'
             'omarchy: the horse in the Omarchy bar (see the install message)')
