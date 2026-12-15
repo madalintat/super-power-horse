@@ -763,6 +763,17 @@ test('a file dropped on the panel is written down', async () => {
   assert.equal(await page.getAttribute('.pick[data-mode="ask"]', 'aria-pressed'), 'true', 'the choice is left as it was');
 });
 
+test('a dropped file whose name cannot be read says so plainly, and nothing is written down', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.['tauri://drag-drop']);
+  // the desktop hands over a name that is not UTF-8 with its unreadable letters replaced
+  await page.evaluate(() => window.__events['tauri://drag-drop']({ payload: { paths: ['/home/u/caf\uFFFD.wav'] } }));
+  await page.waitForSelector('.foot .state:text("Not written down")');
+  assert.match(await page.locator('.foot .detail').innerText(), /name.*rename it/i);
+  assert.equal((await calls(page, 'listen_file')).length, 0);
+});
+
 test('Stop while writing down asks the app to stop', async () => {
   const p = await writing();
   await p.click('#stop');

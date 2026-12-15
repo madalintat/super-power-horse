@@ -41,7 +41,14 @@ pub const USAGE: &str = "Usage: horse [command]
   listen F  write down the words spoken in recording F (sound or video)
   speak ... say the words out loud; speak -o F ... writes them spoken into F instead";
 
-pub fn parse(args: &[String]) -> Result<Cmd, String> {
+/// Takes the arguments as the OS gives them: file names stay as they are,
+/// even when they are not UTF-8; the rest is read as text.
+pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
+    let os = |i: usize| std::path::PathBuf::from(raw[i].as_ref());
+    let args: Vec<String> = raw
+        .iter()
+        .map(|a| a.as_ref().to_string_lossy().into_owned())
+        .collect();
     match args.get(1).map(String::as_str) {
         None => Ok(Cmd::App),
         Some("toggle") => Ok(Cmd::Toggle),
@@ -61,7 +68,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             d => Ok(Cmd::Draw(d.to_string())),
         },
         Some("listen") => match &args[2..] {
-            [f] => Ok(Cmd::Listen(f.into())),
+            [_] => Ok(Cmd::Listen(os(2))),
             [] => Err("Which recording? horse listen my-talk.mp3".into()),
             _ => Err("Give one recording at a time: horse listen my-talk.mp3".into()),
         },
@@ -70,7 +77,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
                 [o] if o == "-o" => {
                     return Err("Give a file after -o: horse speak -o hello.wav Hello".into())
                 }
-                [o, file, words @ ..] if o == "-o" => (Some(file.into()), words),
+                [o, _, words @ ..] if o == "-o" => (Some(os(3)), words),
                 words => (None, words),
             };
             // `--` ends the options: what follows is said, even if it looks like one
@@ -134,6 +141,28 @@ mod tests {
             .unwrap_err()
             .contains("one recording"));
         assert!(USAGE.contains("listen"));
+    }
+    #[test]
+    fn file_names_that_are_not_utf8_are_kept_as_they_are() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let odd = OsString::from_vec(b"caf\xe9.wav".to_vec());
+        let a = |rest: &[OsString]| {
+            std::iter::once(OsString::from("horse"))
+                .chain(rest.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse(&a(&["listen".into(), odd.clone()])),
+            Ok(Cmd::Listen(odd.clone().into()))
+        );
+        assert_eq!(
+            parse(&a(&["speak".into(), "-o".into(), odd.clone(), "Hi".into()])),
+            Ok(Cmd::Speak {
+                text: "Hi".into(),
+                out: Some(odd.into())
+            })
+        );
     }
     #[test]
     fn speak_takes_words_and_maybe_a_file() {

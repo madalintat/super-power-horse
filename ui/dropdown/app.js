@@ -589,6 +589,8 @@ sheet.addEventListener('click', e => {
 window.__TAURI__.event?.listen('tauri://drag-drop', e => {
   const path = e.payload?.paths?.[0];
   if (!path || card.dataset.state === 'asking' || drawing.active || hearing) return;
+  // a name that is not UTF-8 arrives with its unreadable letters replaced, so that file cannot be found
+  if (path.includes('\uFFFD')) return foot('Not written down', 'This file\'s name has letters that cannot be read. Rename it and drop it again.');
   hear(path);
 });
 

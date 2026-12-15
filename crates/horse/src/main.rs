@@ -196,7 +196,7 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<_> = std::env::args_os().collect();
     let result = cmd::parse(&args).and_then(|c| {
         if matches!(
             c,
