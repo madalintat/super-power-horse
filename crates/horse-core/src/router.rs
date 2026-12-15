@@ -128,6 +128,8 @@ impl Engine {
         let mut cmd = Command::new(bin);
         let key = crate::gateway::new_key();
         cmd.args(router_args(&preset, port, &key))
+            // its own group, so stopping it reaches the instances it starts for each model
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
@@ -192,6 +194,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -347,6 +350,43 @@ mod tests {
         assert!(Path::new(&format!("/proc/{pid}")).exists());
         drop(e);
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn dropping_the_engine_stops_the_instances_it_started_too() {
+        // the router starts an instance of its own per model, also to measure its memory
+        let d = tempfile::tempdir().unwrap();
+        let pidfile = d.path().join("instance");
+        let e = Engine::start(
+            &fake_bin(
+                d.path(),
+                &format!("sleep 60 & echo $! > '{}'; wait", pidfile.display()),
+            ),
+            &[],
+            d.path(),
+        )
+        .unwrap();
+        let t = Instant::now();
+        while !pidfile.exists() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let pid = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+        drop(e);
+        let t = Instant::now();
+        // gone, or a zombie waiting for init to collect it
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| !s.split(") ").nth(1).unwrap_or("").starts_with('Z'))
+        };
+        while alive() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the instance outlived the engine");
     }
 
     #[test]

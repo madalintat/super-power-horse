@@ -33,6 +33,8 @@ pub struct Routes {
     /// llama-tts, and where its voice lives; no tts means no speech here.
     pub tts: std::path::PathBuf,
     pub models_dir: std::path::PathBuf,
+    /// Speak's chosen voice; Kokoro when none.
+    pub voice: Option<crate::speak::Voice>,
 }
 
 pub fn new_key() -> String {
@@ -302,9 +304,10 @@ impl Gateway {
         }
     }
 
-    /// Words to a WAV with the voice, on the processor.
-    /// shortcut: one voice, always WAV, whatever `voice` and `response_format` ask;
-    /// map them once there is more than one voice or an encoder.
+    /// Words to a WAV with the chosen voice, on the processor: from the voice
+    /// running as a server (streamed while it is made when `stream_format` is
+    /// "audio"), or made by llama-tts when the server cannot be had.
+    /// shortcut: the chosen speaker and WAV, whatever `voice` and `response_format` ask.
     fn speech(&self, mut req: Request) {
         let v = match read_json(&mut req) {
             Ok(v) => v,
@@ -325,9 +328,9 @@ impl Gateway {
             ));
             return;
         }
-        let (tts, models_dir) = {
+        let (tts, models_dir, chosen) = {
             let r = self.routes.read().unwrap();
-            (r.tts.clone(), r.models_dir.clone())
+            (r.tts.clone(), r.models_dir.clone(), r.voice.clone())
         };
         if tts.as_os_str().is_empty() {
             let _ = req.respond(error(
@@ -336,12 +339,41 @@ impl Gateway {
             ));
             return;
         }
+        // fetched on first use, like the panel's Speak
+        // a chosen voice whose files were deleted gives way to Kokoro, like Speak
+        let chosen = chosen.filter(|v| v.model.exists() && v.mmproj.exists());
+        let voice = match chosen.map_or_else(
+            || crate::speak::ensure_voice(&models_dir, &mut |_, _| {}),
+            Ok,
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                let _ = req.respond(error(500, &msg));
+                return;
+            }
+        };
+        let stream = v["stream_format"] == "audio";
+        let served =
+            crate::voices::resident(&tts.with_file_name("llama-server"), &voice).and_then(|r| {
+                let res = crate::speak::from_server(
+                    r.port,
+                    &r.key,
+                    voice.speaker.as_deref(),
+                    text,
+                    stream,
+                )?;
+                Ok((r, res))
+            });
+        if let Ok((_held, res)) = served {
+            if res.status() == 200 {
+                let _ = stream_reply(req, 200, "audio/wav", res.into_reader());
+                return;
+            }
+        }
         // one at a time: each run takes the whole processor
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        // fetched on first use, like the panel's Speak
-        let made = crate::speak::ensure_voice(&models_dir, &mut |_, _| {}).and_then(|voice| {
-            let scratch = crate::listen::Scratch::new()?;
+        let made = crate::listen::Scratch::new().and_then(|scratch| {
             let wav = scratch.path().join("speech.wav");
             crate::speak::synthesize(&tts, &voice, text, &wav)?;
             std::fs::read(&wav).map_err(|e| e.to_string())
@@ -1023,9 +1055,13 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{seen}");
     }
 
+    /// The voice server is one per process: speech tests take turns.
+    static ONE_VOICE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn speech_comes_back_as_a_wav_made_by_the_voice() {
         use std::os::unix::fs::PermissionsExt;
+        let _turn = ONE_VOICE.lock().unwrap_or_else(|e| e.into_inner());
         let (g, _) = start_pair();
         let d = tempfile::tempdir().unwrap();
         let voices = d.path().join("voices/Kokoro-82M-GGUF");
@@ -1039,7 +1075,7 @@ mod tests {
         let tts = d.path().join("llama-tts");
         std::fs::write(
             &tts,
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -m) m=\"$2\"; shift;; -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\n[ -e \"$m\" ] || exit 1\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&tts, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1057,9 +1093,85 @@ mod tests {
             .unwrap();
         assert_eq!(res.content_type(), "audio/wav");
         assert_eq!(res.into_string().unwrap(), "RIFFGood morning");
+        // a chosen voice whose files were deleted gives way to Kokoro
+        g.routes.write().unwrap().voice = Some(crate::speak::Voice {
+            model: d.path().join("gone.gguf"),
+            mmproj: d.path().join("mmproj-gone.gguf"),
+            speaker: None,
+        });
+        assert_eq!(speech(r#"{"input":"Hi"}"#).status, 200);
         assert_eq!(speech(r#"{"model":"speak"}"#).status, 400);
         let long = serde_json::json!({"input": "a".repeat(4097)}).to_string();
         assert_eq!(speech(&long).status, 413);
+    }
+
+    #[test]
+    fn speech_uses_the_chosen_voice_running_as_a_server_and_a_new_choice_counts_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let _turn = ONE_VOICE.lock().unwrap_or_else(|e| e.into_inner());
+        let (g, _) = start_pair();
+        let d = tempfile::tempdir().unwrap();
+        // a llama-server stand-in that says which voice files and speaker made the sound
+        let server = d.path().join("llama-server");
+        std::fs::write(
+            &server,
+            r#"#!/bin/sh
+exec python3 -I -c '
+import sys, json, http.server
+a = sys.argv
+port, model, key = int(a[a.index("--port") + 1]), a[a.index("-m") + 1], a[a.index("--api-key") + 1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        ok = s.path == "/health" or s.headers.get("Authorization") == "Bearer " + key
+        s.send_response(200 if ok else 401); s.end_headers(); s.wfile.write(b"ok")
+    def do_POST(s):
+        v = json.loads(s.rfile.read(int(s.headers["Content-Length"])))
+        body = ("RIFF" + model.rsplit("/", 1)[-1] + ":" + str(v.get("voice")) + ":" + v["input"] + ":" + str(v.get("stream_format"))).encode()
+        s.send_response(200); s.send_header("Content-Type", "audio/wav"); s.send_header("Content-Length", str(len(body))); s.end_headers(); s.wfile.write(body)
+    def log_message(s, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+' "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let voice = |n: &str, speaker: Option<&str>| {
+            let v = crate::speak::Voice {
+                model: d.path().join(format!("{n}.gguf")),
+                mmproj: d.path().join(format!("mmproj-{n}.gguf")),
+                speaker: speaker.map(String::from),
+            };
+            std::fs::write(&v.model, "").unwrap();
+            std::fs::write(&v.mmproj, "").unwrap();
+            v
+        };
+        {
+            let mut r = g.routes.write().unwrap();
+            r.tts = d.path().join("llama-tts");
+            r.voice = Some(voice("pocket-tts-en", Some("alba")));
+        }
+        let url = format!("http://127.0.0.1:{}/v1/audio/speech", g.port);
+        let said = |body: &str| {
+            let res = ureq::post(&url)
+                .set("Authorization", &format!("Bearer {}", g.key))
+                .send_string(body)
+                .unwrap();
+            assert_eq!(res.content_type(), "audio/wav");
+            res.into_string().unwrap()
+        };
+        assert_eq!(
+            said(r#"{"input":"Good morning"}"#),
+            "RIFFpocket-tts-en.gguf:alba:Good morning:None"
+        );
+        assert_eq!(
+            said(r#"{"input":"Hi","stream_format":"audio"}"#),
+            "RIFFpocket-tts-en.gguf:alba:Hi:audio"
+        );
+        g.routes.write().unwrap().voice = Some(voice("ZONOS3-Mini-Q8_0", None));
+        assert_eq!(
+            said(r#"{"input":"Hi"}"#),
+            "RIFFZONOS3-Mini-Q8_0.gguf:None:Hi:None"
+        );
     }
 
     #[test]

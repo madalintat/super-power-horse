@@ -136,7 +136,25 @@ fn read_value<R: Read>(r: &mut R, t: u32) -> Option<Val> {
     }
 }
 
-pub fn read_info(path: &Path) -> Option<GgufInfo> {
+/// What a GGUF says about itself: its text and number keys (true is 1), and
+/// the speakers a voice model carries (its `voice.<name>` tensors).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Meta {
+    texts: HashMap<String, String>,
+    numbers: HashMap<String, u64>,
+    pub voices: Vec<String>,
+}
+
+impl Meta {
+    pub fn text(&self, k: &str) -> Option<&str> {
+        self.texts.get(k).map(String::as_str)
+    }
+    pub fn flag(&self, k: &str) -> bool {
+        self.numbers.get(k).is_some_and(|v| *v != 0)
+    }
+}
+
+fn read_kv(path: &Path) -> Option<(BufReader<File>, u64, HashMap<String, Val>)> {
     let mut r = BufReader::new(File::open(path).ok()?);
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).ok()?;
@@ -144,9 +162,8 @@ pub fn read_info(path: &Path) -> Option<GgufInfo> {
         return None;
     }
     let _version = read_u32(&mut r)?;
-    let _tensor_count = read_u64(&mut r)?;
+    let tensor_count = read_u64(&mut r)?;
     let kv_count = read_u64(&mut r)?;
-
     let mut map: HashMap<String, Val> = HashMap::new();
     for _ in 0..kv_count {
         let key = read_str(&mut r)?;
@@ -154,6 +171,40 @@ pub fn read_info(path: &Path) -> Option<GgufInfo> {
         let val = read_value(&mut r, vtype)?;
         map.insert(key, val);
     }
+    Some((r, tensor_count, map))
+}
+
+/// The keys and the speaker names; reads the header only, never the weights.
+pub fn read_meta(path: &Path) -> Option<Meta> {
+    let (mut r, tensors, map) = read_kv(path)?;
+    let mut m = Meta::default();
+    for (k, v) in map {
+        match v {
+            Val::Str(s) => {
+                m.texts.insert(k, s);
+            }
+            Val::U32(n) => {
+                m.numbers.insert(k, n as u64);
+            }
+            Val::U64(n) => {
+                m.numbers.insert(k, n);
+            }
+            Val::Other => {}
+        }
+    }
+    for _ in 0..tensors {
+        let name = read_str(&mut r)?;
+        let dims = read_u32(&mut r)?;
+        skip_n(&mut r, dims as u64 * 8 + 4 + 8)?;
+        if let Some(v) = name.strip_prefix("voice.") {
+            m.voices.push(v.to_string());
+        }
+    }
+    Some(m)
+}
+
+pub fn read_info(path: &Path) -> Option<GgufInfo> {
+    let (_, _, map) = read_kv(path)?;
 
     let get_u32 = |k: &str| -> Option<u32> {
         match map.get(k)? {
@@ -183,21 +234,21 @@ pub fn read_info(path: &Path) -> Option<GgufInfo> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
     // --- synthetic GGUF builder (little-endian) ---
-    fn put_str(out: &mut Vec<u8>, s: &str) {
+    pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
         out.extend_from_slice(&(s.len() as u64).to_le_bytes());
         out.extend_from_slice(s.as_bytes());
     }
-    fn kv_str(out: &mut Vec<u8>, key: &str, val: &str) {
+    pub(crate) fn kv_str(out: &mut Vec<u8>, key: &str, val: &str) {
         put_str(out, key);
         out.extend_from_slice(&8u32.to_le_bytes()); // type STRING
         put_str(out, val);
     }
-    fn kv_u32(out: &mut Vec<u8>, key: &str, val: u32) {
+    pub(crate) fn kv_u32(out: &mut Vec<u8>, key: &str, val: u32) {
         put_str(out, key);
         out.extend_from_slice(&4u32.to_le_bytes()); // type UINT32
         out.extend_from_slice(&val.to_le_bytes());
@@ -257,6 +308,70 @@ mod tests {
         std::fs::write(&p, out).unwrap();
         let info = read_info(&p).unwrap();
         assert_eq!((info.n_kv_heads, info.head_dim), (4, 128));
+    }
+
+    /// The header of a real projector, as `llama.cpp` writes it: keys, then tensor infos.
+    pub(crate) fn projector(keys: &[(&str, Option<&str>)], tensors: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(keys.len() as u64).to_le_bytes());
+        for (k, v) in keys {
+            match v {
+                Some(v) => kv_str(&mut out, k, v),
+                None => {
+                    put_str(&mut out, k);
+                    out.extend_from_slice(&7u32.to_le_bytes()); // BOOL
+                    out.push(1);
+                }
+            }
+        }
+        for t in tensors {
+            put_str(&mut out, t);
+            out.extend_from_slice(&2u32.to_le_bytes()); // dims
+            out.extend_from_slice(&256u64.to_le_bytes());
+            out.extend_from_slice(&1u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // F32
+            out.extend_from_slice(&0u64.to_le_bytes()); // offset
+        }
+        out
+    }
+
+    #[test]
+    fn reads_a_projectors_keys_and_its_voices() {
+        // ZONOS3 Mini's projector, as it is on disk
+        let bytes = projector(
+            &[
+                ("general.architecture", Some("clip")),
+                ("clip.has_audio_encoder", None),
+                ("clip.audio.projector_type", Some("zonos3_spkenc")),
+                ("clip.has_gen_audio_encoder", None),
+                ("clip.gen.audio.projector_type", Some("zonos3_gen")),
+                (
+                    "clip.gen.audio.default_voice",
+                    Some("Savannah_en-American_F_1"),
+                ),
+            ],
+            &[
+                "a.spk.fe.head.conv.weight",
+                "voice.Cillian_en-Irish_M_1",
+                "voice.Savannah_en-American_F_1",
+            ],
+        );
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("mmproj.gguf");
+        std::fs::write(&p, bytes).unwrap();
+        let m = read_meta(&p).unwrap();
+        assert_eq!(m.text("general.architecture"), Some("clip"));
+        assert!(m.flag("clip.has_gen_audio_encoder") && m.flag("clip.has_audio_encoder"));
+        assert!(!m.flag("clip.has_vision_encoder"));
+        assert_eq!(m.text("clip.audio.projector_type"), Some("zonos3_spkenc"));
+        assert_eq!(
+            m.voices,
+            ["Cillian_en-Irish_M_1", "Savannah_en-American_F_1"]
+        );
+        assert_eq!(read_meta(&d.path().join("none.gguf")), None);
     }
 
     #[test]

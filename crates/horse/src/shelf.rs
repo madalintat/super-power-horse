@@ -2,16 +2,15 @@
 //! is used for, whether it is on the card right now, and getting more.
 use crate::app::{Msg, Shared};
 use horse_core::gateway::Routes;
-use horse_core::{catalog, config, hub, live, machine, models, models::LocalModel, scanner};
+use horse_core::{
+    catalog, config, hub, live, machine, models, models::LocalModel, roles, scanner, voices,
+};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
-
-/// The names a model can be chosen for. `talk` is what Ask uses.
-const ROLES: &[&str] = &["talk", "talk-careful", "quick", "see"];
 
 #[derive(Default)]
 pub struct Shelf {
@@ -177,15 +176,161 @@ pub async fn unload(id: String, state: State<'_, Shared>) -> Result<(), String> 
     live::unload(port, &key, &id)
 }
 
-/// Makes `role` (talk, quick...) mean this model, now and after a restart.
+/// What a model can do: as the engine lists it, else from its files.
+fn can_of(m: &LocalModel, on_card: &[live::Model]) -> roles::Can {
+    match on_card.iter().find(|l| l.id == m.id) {
+        Some(l) => roles::from_modalities(&l.inputs, &l.outputs, models::is_transcriber(m)),
+        None => roles::from_files(&m.path, m.mmproj.as_deref()),
+    }
+}
+
+#[derive(Serialize)]
+pub struct Choice {
+    id: String,
+    size: u64,
+    /// How it runs here, in plain words.
+    fit: String,
+    /// A voice's folder, and its speakers.
+    folder: String,
+    speakers: Vec<String>,
+    default_speaker: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RoleRow {
+    role: String,
+    /// The model it uses now; none means the default (Talk: the same as Ask).
+    current: Option<String>,
+    /// The voice's speaker now.
+    speaker: Option<String>,
+    choices: Vec<Choice>,
+}
+
+#[derive(Serialize)]
+pub struct Roles {
+    roles: Vec<RoleRow>,
+    /// Voices tried on this computer and not yet in the models folder, to copy in.
+    tried: Vec<Choice>,
+}
+
+fn voice_choice(f: voices::Found) -> Choice {
+    Choice {
+        id: f.id,
+        size: f.size,
+        fit: "Runs on the processor".into(),
+        folder: f.folder,
+        speakers: f.speakers,
+        default_speaker: f.default_speaker,
+    }
+}
+
+/// Each role, the model it uses, and every model on disk that can do it.
+#[tauri::command]
+pub async fn roles(state: State<'_, Shared>) -> Result<Roles, String> {
+    let shelf = &state.shelf;
+    let (port, key) = shelf.engine();
+    let on_card = live::list(port, &key).unwrap_or_default();
+    let aliases = shelf.routes().read().unwrap().aliases.clone();
+    let local = shelf.local.lock().unwrap().clone();
+    let (vram, ram, dir) = shelf.room.lock().unwrap().clone();
+    let cfg = config::load_or_create()?;
+    let fit = |size: u64, cpu: bool| {
+        if cpu || vram == 0 {
+            "Runs on the processor"
+        } else if size <= vram {
+            "Fits on the graphics card, fast"
+        } else if size <= vram + ram {
+            "Part on the graphics card, slower"
+        } else {
+            "Too big for this computer"
+        }
+        .to_string()
+    };
+    let found = voices::find(&dir);
+    let mut rows = vec![];
+    for role in roles::ROLES {
+        let (current, speaker, choices) = if *role == "voice" {
+            let kokoro = voices::KOKORO;
+            let current = cfg
+                .voice
+                .clone()
+                .filter(|v| found.iter().any(|f| &f.id == v))
+                .or_else(|| {
+                    found
+                        .iter()
+                        .any(|f| f.id == kokoro)
+                        .then(|| kokoro.to_string())
+                });
+            let speaker = cfg.speaker.clone().or_else(|| {
+                found
+                    .iter()
+                    .find(|f| Some(&f.id) == current.as_ref())
+                    .and_then(|f| f.default_speaker.clone())
+            });
+            (
+                current,
+                speaker,
+                found.iter().cloned().map(voice_choice).collect(),
+            )
+        } else {
+            let choices: Vec<Choice> = local
+                .iter()
+                .filter(|m| roles::fits(role, &can_of(m, &on_card)))
+                .map(|m| {
+                    let size = size_on_disk(m);
+                    Choice {
+                        id: m.id.clone(),
+                        size,
+                        fit: fit(size, models::is_transcriber(m)),
+                        folder: String::new(),
+                        speakers: vec![],
+                        default_speaker: None,
+                    }
+                })
+                .collect();
+            (aliases.get(*role).cloned(), None, choices)
+        };
+        // hearing and speaking in one model is offered only when there is one
+        if *role == "voice-to-voice" && choices.is_empty() {
+            continue;
+        }
+        rows.push(RoleRow {
+            role: role.to_string(),
+            current,
+            speaker,
+            choices,
+        });
+    }
+    let tried = voices::find(&voices::tested_dir())
+        .into_iter()
+        .filter(|t| !found.iter().any(|f| f.id == t.id))
+        .map(voice_choice)
+        .collect();
+    Ok(Roles { roles: rows, tried })
+}
+
+/// Makes `role` (talk, quick, listen...) mean this model, now and after a restart.
 #[tauri::command]
 pub fn use_for(role: String, id: String, state: State<'_, Shared>) -> Result<(), String> {
-    if !ROLES.contains(&role.as_str()) {
+    if role == "voice" || !roles::ROLES.contains(&role.as_str()) {
         return Err(format!(
             "\"{role}\" is not something a model can be chosen for."
         ));
     }
     known(&state, &id)?;
+    let (port, key) = state.shelf.engine();
+    let on_card = live::list(port, &key).unwrap_or_default();
+    let fits = state
+        .shelf
+        .local
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.id == id)
+        .is_some_and(|m| roles::fits(&role, &can_of(m, &on_card)));
+    if !fits {
+        return Err(format!("{id} cannot do that."));
+    }
     config::choose(&role, &id)?;
     state
         .shelf
@@ -195,6 +340,43 @@ pub fn use_for(role: String, id: String, state: State<'_, Shared>) -> Result<(),
         .aliases
         .insert(role, id);
     Ok(())
+}
+
+/// Speak's voice from now on, with one of its speakers; Speak, Talk and the address use it at once.
+#[tauri::command]
+pub fn use_voice(
+    id: String,
+    speaker: Option<String>,
+    state: State<'_, Shared>,
+) -> Result<(), String> {
+    let dir = state.shelf.room.lock().unwrap().2.clone();
+    let found = voices::find(&dir);
+    let Some(f) = found.iter().find(|f| f.id == id) else {
+        return Err(format!("There is no voice called \"{id}\" here."));
+    };
+    if let Some(s) = &speaker {
+        if !f.speakers.contains(s) {
+            return Err(format!("{id} has no speaker called \"{s}\"."));
+        }
+    }
+    config::choose_voice(&id, speaker.as_deref())?;
+    state.shelf.routes().write().unwrap().voice = voices::chosen(&dir, &id, speaker.as_deref());
+    Ok(())
+}
+
+/// Copies a voice tried on this computer into `<models>/voices/`, then uses it.
+/// The originals stay; nothing already there is replaced.
+#[tauri::command]
+pub async fn copy_voice(id: String, state: State<'_, Shared>) -> Result<(), String> {
+    let Some(src) = voices::find(&voices::tested_dir())
+        .into_iter()
+        .find(|f| f.id == id)
+    else {
+        return Err(format!("There is no voice called \"{id}\" to copy."));
+    };
+    let dir = state.shelf.room.lock().unwrap().2.clone();
+    let got = voices::copy(&src, &dir.join("voices"))?;
+    use_voice(got.id, None, state)
 }
 
 #[tauri::command]

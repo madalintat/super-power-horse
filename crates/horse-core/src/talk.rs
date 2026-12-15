@@ -670,8 +670,9 @@ printf '%s|' "$t" > "$o""#,
         let voice = crate::speak::Voice {
             model: dir.join("k.gguf"),
             mmproj: dir.join("mm.gguf"),
+            speaker: None,
         };
-        crate::speak::speak_from(&tts, &voice, rx, &player, &stop, &mut |_| {}).unwrap();
+        crate::speak::speak_from(&tts, &voice, None, rx, &player, &stop, &mut |_| {}).unwrap();
 
         assert!(asked
             .recv()

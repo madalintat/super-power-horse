@@ -11,7 +11,7 @@ pub struct Model {
     pub mmproj_path: Option<String>,
 }
 
-fn collect_gguf(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) {
+pub(crate) fn collect_gguf(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) {
     // folders that link back to themselves would multiply forever; models never sit this deep
     if depth > 8 {
         return;

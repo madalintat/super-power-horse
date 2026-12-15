@@ -1,7 +1,7 @@
 //! Speak in the panel: an answer read aloud, or an answer to a spoken
 //! question said out loud while it is written.
 use crate::app::Shared;
-use horse_core::{config, engines, machine, speak, talk};
+use horse_core::{config, engines, machine, speak, talk, voices};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -34,6 +34,34 @@ pub fn say(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let answer = answer == Some(true);
+    let pieces = to_say(&text, answer);
+    say_with(pieces, None, on, app, (!answer).then_some(text))
+}
+
+/// A short sample of a voice and speaker, through the speakers: only ever when
+/// the person presses Hear it.
+#[tauri::command]
+pub fn hear_voice(
+    id: String,
+    speaker: Option<String>,
+    on: tauri::ipc::Channel<Said>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let cfg = config::load_or_create()?;
+    let voice = voices::chosen(&cfg.models_dir, &id, speaker.as_deref())
+        .ok_or_else(|| format!("There is no voice called \"{id}\" here."))?;
+    let sample = speak::sentences("Hello. This is how I sound when I answer you.");
+    say_with(sample, Some(voice), on, app, None)
+}
+
+/// Says `pieces` with `with` (the chosen voice when none), keeping `kept` as a Speak sheet.
+fn say_with(
+    pieces: Vec<String>,
+    with: Option<speak::Voice>,
+    on: tauri::ipc::Channel<Said>,
+    app: tauri::AppHandle,
+    kept: Option<String>,
+) -> Result<(), String> {
     use tauri::Manager;
     let stop = Arc::new(AtomicBool::new(false));
     // the newest wins: whatever is still being said stops, as with a spoken answer
@@ -47,11 +75,11 @@ pub fn say(
         old.store(true, Ordering::SeqCst);
     }
     let (tx, rx) = mpsc::channel();
-    for piece in to_say(&text, answer) {
+    for piece in pieces {
         let _ = tx.send(piece);
     }
     drop(tx);
-    voice(app, on, stop, rx, (!answer).then_some(text));
+    voice(app, on, stop, rx, with, kept);
     Ok(())
 }
 
@@ -87,7 +115,7 @@ impl Speaker {
             old.store(true, Ordering::SeqCst);
         }
         let (tx, rx) = mpsc::channel();
-        voice(app, on, stop, rx, None);
+        voice(app, on, stop, rx, None, None);
         Speaker {
             spoken: talk::Spoken::default(),
             tx: Some(tx),
@@ -115,12 +143,14 @@ impl Speaker {
     }
 }
 
-/// Says the sentences from `pieces` on a thread of its own; `kept` makes a Speak sheet when all was said.
+/// Says the sentences from `pieces` on a thread of its own, with the chosen voice
+/// unless `with` names one; `kept` makes a Speak sheet when all was said.
 fn voice(
     app: tauri::AppHandle,
     on: tauri::ipc::Channel<Said>,
     stop: Arc<AtomicBool>,
     pieces: mpsc::Receiver<String>,
+    with: Option<speak::Voice>,
     kept: Option<String>,
 ) {
     use tauri::Manager;
@@ -139,12 +169,24 @@ fn voice(
                 }
             };
             let server = engines::ensure_llama(&machine::detect(), &mut progress)?;
-            let voice = speak::ensure_voice(&cfg.models_dir, &mut progress)?;
+            let voice = match with {
+                Some(v) => v,
+                None => voices::to_use(
+                    &cfg.models_dir,
+                    cfg.voice.as_deref(),
+                    cfg.speaker.as_deref(),
+                    &mut progress,
+                )?,
+            };
+            // the voice kept running; llama-tts makes each sentence if it cannot start
+            let resident = voices::resident(&server, &voice).ok();
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
+            let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
             speak::speak_from(
                 &tts,
                 &voice,
+                at,
                 pieces,
                 &speak::player(),
                 &stop,

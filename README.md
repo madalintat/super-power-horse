@@ -36,15 +36,17 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Recordings into words.** Drop a recording or a video on the panel, or paste where it is (a path or a `file://` address) and press Enter: it is seen to be a recording by its name, and the footer says "Writing down talk.mp4". Its words come back as plain text, piece by piece: long recordings are cut in their quiet moments so no word is split, and each piece goes to the speech model (Cohere Transcribe) on your own card. A 72 second video takes about 4 seconds. From a script: `horse listen talk.mp4`, which prints the words.
 
-**Read aloud.** Every answer has a small **Read aloud** under it; press it to hear that answer, press it again (or Stop) to stop. Nothing you type is read aloud unless you ask. From a script: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches the voice (270 MB) into `~/models/voices` and checks it. Long text is said sentence by sentence: the first one starts after about 3 seconds while the next is being made.
+**Read aloud.** Every answer has a small **Read aloud** under it; press it to hear that answer, press it again (or Stop) to stop. Nothing you type is read aloud unless you ask. From a script: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro unless you choose another, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches Kokoro (270 MB) into `~/models/voices` and checks it. The voice is kept running once something is first said, and each sentence streams into the speakers as it is made; it stops after five quiet minutes. Long text is said sentence by sentence while the next is being made.
 
 <img src="docs/design/screens/dropdown-talk-live.png" width="560" alt="Talk, for real: a spoken question written down, its answer on the sheet and said out loud, and the microphone open again for the next turn">
 
-**Talk.** The box has one microphone, for Ask and for Draw. Press it (or Ctrl+Space) and speak. Thin pen lines in the box move with your voice; stop talking and a moment later (1.2 s of quiet) your words are written down. In Ask they are the question: the answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links, and the lines move with the voice. In Draw they are the picture, and it draws. Press the microphone again or Enter to end sooner, Esc or Stop to throw it away; press it while an answer is being said and the voice stops and it listens. A spoken conversation is hands-free, like a call: when the answer has been said it listens again by itself, until nothing is said for 8 seconds, or you type, press Esc, Stop or New. It never listens while a picture is drawn. Questions you type are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 5 seconds after you stop talking; most of that is the 1.2 s of quiet that tells it you are done and the 1.4 s it takes to make the first sentence's voice.
+**Talk.** The box has one microphone, for Ask and for Draw. Press it (or Ctrl+Space) and speak. Thin pen lines in the box move with your voice; stop talking and a moment later (1.2 s of quiet) your words are written down. In Ask they are the question: the answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links, and the lines move with the voice. In Draw they are the picture, and it draws. Press the microphone again or Enter to end sooner, Esc or Stop to throw it away; press it while an answer is being said and the voice stops and it listens. A spoken conversation is hands-free, like a call: when the answer has been said it listens again by itself, until nothing is said for 8 seconds, or you type, press Esc, Stop or New. It never listens while a picture is drawn. Questions you type are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 3 to 4 seconds after you stop talking (Pocket TTS about 3.0 s, Kokoro about 3.9 s, against 4.8 s before the voice was kept running); 1.2 s of that is the quiet that tells it you are done.
 
 **The conversation.** Every question and answer of the conversation, and the pictures drawn in it, stay on the sheet, newest at the bottom; scroll up to read and it leaves you there, with **Newest** to jump back. **New** clears it.
 
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
+
+**Roles.** At the top of Models (and on This computer in the full app) every job is listed in plain words with the model doing it: answers to what you type, answers when you talk, quick and careful answers, reading pictures, writing down speech, reading aloud, and hearing and answering aloud when a model that can do both is here (other apps use that one through the address; Talk does not yet). **Change** lists every model on disk that can do the job, with its size and how it fits, and the choice counts at once and is remembered. What a model can do is read from the engine and from its files, so a voice is never offered to answer questions and a picture model never to read aloud. For reading aloud, each voice lists its speakers (Kokoro's 54, Pocket TTS's 27, ZONOS3's 27), **Hear it** plays a short sample, and voices you tried elsewhere on the computer are offered with their size, copied into `~/models/voices` with one press (the originals stay, nothing is replaced).
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
 
@@ -135,7 +137,7 @@ export ANTHROPIC_AUTH_TOKEN=<output of horse key>
 export ANTHROPIC_MODEL=talk
 ```
 
-Claude model names a tool sends on its own are answered by `talk`. `/v1/audio/speech` reads text aloud into a WAV with the same voice.
+Claude model names a tool sends on its own are answered by `talk`. `/v1/audio/speech` reads text aloud into a WAV with the chosen voice, streamed as it is made when you send `"stream_format": "audio"`. The names `talk-spoken`, `listen` and `voice-to-voice` follow the roles you choose.
 
 Ask for a model by what it is for, not by its file name:
 
@@ -197,8 +199,8 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 227 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 87 tests in a real browser
+cargo test --workspace                          # 249 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 100 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
@@ -210,6 +212,7 @@ tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen,
 tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, streamed and through the anthropic SDK
 tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the microphone written down, on a virtual microphone, never the room
 tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns hands-free, answered aloud into a stand-in player, heard back, then the quiet end
+tools/check-choose.sh target/debug/horse /tmp/shots # the same with each voice chosen, and another model writing down speech
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

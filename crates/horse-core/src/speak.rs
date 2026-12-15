@@ -4,6 +4,7 @@ use crate::hub::{self, Fit, HubFile, Pick};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const VOICE_REPO: &str = "ggml-org/Kokoro-82M-GGUF";
 /// The voice's two files: name, size and sha256, as Hugging Face publishes them.
@@ -24,6 +25,8 @@ pub(crate) const VOICE_FILES: [(&str, u64, &str); 2] = [
 pub struct Voice {
     pub model: PathBuf,
     pub mmproj: PathBuf,
+    /// One of the voice's speakers; its own default when none.
+    pub speaker: Option<String>,
 }
 
 pub fn ensure_voice(models_dir: &Path, on: &mut dyn FnMut(u64, u64)) -> Result<Voice, String> {
@@ -45,6 +48,7 @@ pub fn ensure_voice_from(
     let voice = Voice {
         model: dir.join(VOICE_FILES[0].0),
         mmproj: dir.join(VOICE_FILES[1].0),
+        speaker: None,
     };
     let here = |p: &Path, size| std::fs::metadata(p).is_ok_and(|m| m.len() == size);
     if here(&voice.model, VOICE_FILES[0].1) && here(&voice.mmproj, VOICE_FILES[1].1) {
@@ -131,6 +135,7 @@ pub fn synthesize_until(
         .args(["-p", text, "-o"])
         .arg(out)
         .args(["--device", "none", "-ngl", "0"])
+        .args(voice.speaker.iter().flat_map(|v| ["--tts-voice", v]))
         // the graphics card is for talk and pictures; also keeps CUDA from taking room on it
         .env("CUDA_VISIBLE_DEVICES", "")
         .stdout(std::process::Stdio::null())
@@ -183,10 +188,12 @@ fn player_from(set: Option<std::ffi::OsString>) -> PathBuf {
 }
 
 /// Says `text` through `player` (pw-play), making the next sentence while one plays;
-/// `stop` cuts the sentence playing off and says no more.
+/// `stop` cuts the sentence playing off and says no more. `server` is a resident
+/// voice (port, key); llama-tts makes the sentences when there is none or it fails.
 pub fn speak(
     tts: &Path,
     voice: &Voice,
+    server: Option<(u16, String)>,
     text: &str,
     player: &Path,
     stop: &AtomicBool,
@@ -196,8 +203,41 @@ pub fn speak(
         let _ = tx.send(piece);
     }
     drop(tx);
-    speak_from(tts, voice, rx, player, stop, &mut |_| {})
+    speak_from(tts, voice, server, rx, player, stop, &mut |_| {})
 }
+
+/// The words spoken by a resident voice server, as a WAV that streams while it is
+/// made (`stream` set) or arrives whole.
+pub fn from_server(
+    port: u16,
+    key: &str,
+    speaker: Option<&str>,
+    text: &str,
+    stream: bool,
+) -> Result<ureq::Response, String> {
+    let mut body = serde_json::json!({ "input": text, "response_format": "wav" });
+    if stream {
+        body["stream_format"] = "audio".into();
+    }
+    if let Some(s) = speaker {
+        body["voice"] = s.into();
+    }
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(2))
+        // a stalled voice must not hold Stop; a busy one still sends within this
+        .timeout_read(QUIET)
+        .build()
+        .post(&format!("http://127.0.0.1:{port}/v1/audio/speech"))
+        .set("Authorization", &format!("Bearer {key}"))
+        .send_json(body)
+        .map_err(|e| format!("The voice did not answer: {e}"))
+}
+
+/// The longest a voice server may go without sending sound.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// A sentence's sound as it comes: pieces of a WAV, an error before any, then the end.
+type Sound = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
 
 /// `speak`, for sentences that may still be coming (an answer being written):
 /// it ends when the sender is gone and everything sent was said. `level` hears
@@ -205,17 +245,19 @@ pub fn speak(
 pub fn speak_from(
     tts: &Path,
     voice: &Voice,
+    server: Option<(u16, String)>,
     pieces: std::sync::mpsc::Receiver<String>,
     player: &Path,
     stop: &AtomicBool,
     level: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
     let scratch = crate::listen::Scratch::new()?;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Sound>(1);
     let scratch = &scratch;
     std::thread::scope(|s| {
         // the maker owns the sender, so the player's loop ends when the maker does
         s.spawn(move || {
+            let mut server = server;
             for i in 0.. {
                 let piece = loop {
                     if stop.load(Ordering::SeqCst) {
@@ -227,38 +269,107 @@ pub fn speak_from(
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 };
+                let (out, sound) = std::sync::mpsc::channel();
+                if tx.send(sound).is_err() {
+                    return; // the player stopped
+                }
+                // the whole sentence is fetched now, while the one before it plays
+                let streamed = server.as_ref().map(|(port, key)| {
+                    from_server(*port, key, voice.speaker.as_deref(), &piece, true).and_then(|r| {
+                        match r.status() {
+                            200 => Ok(r.into_reader()),
+                            n => Err(format!("The voice said {n}.")),
+                        }
+                    })
+                });
+                if let Some(Ok(mut r)) = streamed {
+                    let mut buf = vec![0u8; 16 << 10];
+                    let mut sent = false;
+                    let whole = loop {
+                        match std::io::Read::read(&mut r, &mut buf) {
+                            Ok(0) => break sent,
+                            Ok(n) => {
+                                if stop.load(Ordering::SeqCst)
+                                    || out.send(Ok(buf[..n].to_vec())).is_err()
+                                {
+                                    return;
+                                }
+                                sent = true;
+                            }
+                            Err(_) => break false,
+                        }
+                    };
+                    if whole {
+                        continue;
+                    }
+                    server = None;
+                    if sent {
+                        continue; // part of it was said; llama-tts says the next ones
+                    }
+                }
+                server = None; // it failed once: llama-tts says the rest
                 let wav = scratch.path().join(format!("{i}.wav"));
-                let made = synthesize_until(tts, voice, &piece, &wav, stop).map(|_| wav);
+                let made = synthesize_until(tts, voice, &piece, &wav, stop)
+                    .and_then(|_| std::fs::read(&wav).map_err(|e| e.to_string()));
+                let _ = std::fs::remove_file(&wav);
                 let failed = made.is_err();
-                if tx.send(made).is_err() || failed {
-                    return; // the player stopped, or there is nothing more to say
+                let _ = out.send(made);
+                if failed {
+                    return; // there is nothing more to say
                 }
             }
         });
         // owned here, so returning early closes it and a maker waiting to send gives up
         let rx = rx;
+        let stopped = || Err("Stopped.".to_string());
         loop {
-            let made = match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            let sound = match rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(m) => m,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {
                     continue
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    return Err("Stopped.".to_string())
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return stopped(),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            if stop.load(Ordering::SeqCst) {
-                return Err("Stopped.".to_string());
-            }
-            let wav = made?;
-            let loud = levels(&wav);
+            // the player starts with the first piece of sound, not the whole sentence
+            let first = loop {
+                if stop.load(Ordering::SeqCst) {
+                    return stopped();
+                }
+                match sound.recv_timeout(std::time::Duration::from_millis(30)) {
+                    Ok(made) => break Some(made?),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                }
+            };
+            let Some(first) = first else { continue };
             let began = std::time::Instant::now();
             let mut shown = usize::MAX;
             let mut playing = Command::new(player)
-                .arg(&wav)
+                .arg("-")
+                .stdin(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
+            let mut input = playing.stdin.take().expect("piped");
+            // the sound given to the player so far, for its loudness
+            let given = Arc::new(Mutex::new(first.clone()));
+            let giving = given.clone();
+            s.spawn(move || {
+                use std::io::Write;
+                if input.write_all(&first).is_err() {
+                    return;
+                }
+                loop {
+                    match sound.recv_timeout(std::time::Duration::from_millis(30)) {
+                        Ok(Ok(b)) if input.write_all(&b).is_ok() => {
+                            giving.lock().unwrap().extend_from_slice(&b)
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            if !stop.load(Ordering::SeqCst) => {}
+                        _ => return, // the end of the sentence closes the player's input
+                    }
+                }
+            });
             let played = loop {
                 if let Some(s) = playing.try_wait().map_err(|e| e.to_string())? {
                     break s;
@@ -266,28 +377,32 @@ pub fn speak_from(
                 if stop.load(Ordering::SeqCst) {
                     let _ = playing.kill();
                     let _ = playing.wait();
-                    return Err("Stopped.".to_string());
+                    return stopped();
                 }
                 // shortcut: timed from the start of the player, not its real clock; close
                 // enough for a line on the page, ask the player for its position if it drifts
                 let at = (began.elapsed().as_millis() / LEVEL_MS) as usize;
                 if at != shown {
                     shown = at;
-                    level(loud.get(at).copied().unwrap_or(0.0));
+                    level(
+                        levels(&given.lock().unwrap())
+                            .get(at)
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));
             };
             if stop.load(Ordering::SeqCst) {
-                return Err("Stopped.".to_string()); // Ctrl-C reaches the player too
+                return stopped(); // Ctrl-C reaches the player too
             }
             if !played.success() {
                 return Err("Could not play the sound.".to_string());
             }
-            let _ = std::fs::remove_file(&wav);
         }
         // the maker also ends early when stopped, before anything was said
         if stop.load(Ordering::SeqCst) {
-            return Err("Stopped.".to_string());
+            return stopped();
         }
         Ok(())
     })
@@ -297,10 +412,7 @@ const LEVEL_MS: u128 = 50;
 
 /// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
 /// empty for anything else.
-fn levels(wav: &Path) -> Vec<f32> {
-    let Ok(b) = std::fs::read(wav) else {
-        return vec![];
-    };
+fn levels(b: &[u8]) -> Vec<f32> {
     let (mut rate, mut channels, mut bits, mut pos) = (0usize, 1usize, 0u16, 12usize);
     while pos + 8 <= b.len() {
         let size = u32::from_le_bytes(b[pos + 4..pos + 8].try_into().unwrap()) as usize;
@@ -341,11 +453,9 @@ fn levels(wav: &Path) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_wav_gives_its_loudness_every_50_ms() {
-        let d = tempfile::tempdir().unwrap();
+    /// 100 ms of quiet, then 100 ms of a loud tone, as a 16-bit WAV of `data_size`.
+    fn quiet_then_loud(data_size: Option<u32>) -> Vec<u8> {
         let rate = 24000u32;
-        // 100 ms of quiet, then 100 ms of a loud tone
         let samples: Vec<i16> = (0..rate as usize / 5)
             .map(|i| {
                 if i < rate as usize / 10 {
@@ -362,16 +472,19 @@ mod tests {
         w.extend_from_slice(&(rate * 2).to_le_bytes());
         w.extend_from_slice(&[2, 0, 16, 0]);
         w.extend_from_slice(b"data");
-        w.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
+        w.extend_from_slice(&data_size.unwrap_or(samples.len() as u32 * 2).to_le_bytes());
         w.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-        let f = d.path().join("a.wav");
-        std::fs::write(&f, &w).unwrap();
-        let l = levels(&f);
+        w
+    }
+
+    #[test]
+    fn a_wav_gives_its_loudness_every_50_ms() {
+        let w = quiet_then_loud(None);
+        let l = levels(&w);
         assert_eq!(l.len(), 4);
         assert!(l[0] < 0.05 && l[1] < 0.05, "{l:?}");
         assert!(l[2] > 0.8 && l[3] > 0.8, "{l:?}");
-        std::fs::write(&f, b"not a wav").unwrap();
-        assert!(levels(&f).is_empty());
+        assert!(levels(b"not a wav").is_empty());
     }
 
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
@@ -401,7 +514,279 @@ printf '%s|' "$t" > "$o""#,
         Voice {
             model: d.join("k.gguf"),
             mmproj: d.join("mmproj-k.gguf"),
+            speaker: None,
         }
+    }
+
+    /// A resident voice server: says each sentence as `RIFF<words>|`, in two pieces
+    /// `gap` apart, and keeps what it was asked. `status` other than 200 refuses.
+    fn fake_server(status: u16, gap: u64) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
+        fake_server_saying(status, gap, |w| {
+            vec![b"RIFF".to_vec(), format!("{w}|").into_bytes()]
+        })
+    }
+
+    /// `fake_server`, sending what `parts` makes of the words, the last piece `gap` late.
+    fn fake_server_saying(
+        status: u16,
+        gap: u64,
+        parts: fn(&str) -> Vec<Vec<u8>>,
+    ) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let got = Arc::new(Mutex::new(vec![]));
+        let rec = got.clone();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = String::new();
+                std::io::Read::read_to_string(req.as_reader(), &mut body).unwrap();
+                let mut v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                v["_path"] = req.url().into();
+                v["_auth"] = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.to_string())
+                    .into();
+                let words = v["input"].as_str().unwrap_or("").to_string();
+                rec.lock().unwrap().push(v);
+                if status != 200 {
+                    let _ = req
+                        .respond(tiny_http::Response::from_string("no").with_status_code(status));
+                    continue;
+                }
+                std::thread::spawn(move || {
+                    struct Two(Vec<Vec<u8>>, u64);
+                    impl std::io::Read for Two {
+                        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                            if self.0.is_empty() {
+                                return Ok(0);
+                            }
+                            if self.0.len() == 1 {
+                                std::thread::sleep(std::time::Duration::from_millis(self.1));
+                            }
+                            let c = self.0.remove(0);
+                            buf[..c.len()].copy_from_slice(&c);
+                            Ok(c.len())
+                        }
+                    }
+                    let body = Two(parts(&words), gap);
+                    let _ = crate::gateway::stream_reply(req, 200, "audio/wav", body);
+                });
+            }
+        });
+        (port, got)
+    }
+    use std::sync::{Arc, Mutex};
+
+    const THREE: &str =
+        "The first sentence is right here. The second one comes after it. And a third.";
+
+    #[test]
+    fn a_resident_voice_says_each_sentence_streamed_into_the_player() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!(
+                "printf '%s ' \"$1\" >> '{0}.args'; cat \"$1\" >> '{0}'",
+                log.display()
+            ),
+        );
+        let (port, got) = fake_server(200, 0);
+        let v = Voice {
+            speaker: Some("alba".into()),
+            ..voice(d.path())
+        };
+        speak(
+            &fake_tts(d.path()),
+            &v,
+            Some((port, "voice-key".into())),
+            THREE,
+            &player,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "RIFFThe first sentence is right here.|RIFFThe second one comes after it.|RIFFAnd a third.|"
+        );
+        // the sound goes to the player as it comes, on its standard input
+        assert_eq!(
+            std::fs::read_to_string(format!("{}.args", log.display())).unwrap(),
+            "- - - "
+        );
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0]["_path"], "/v1/audio/speech");
+        assert_eq!(got[0]["_auth"], "Bearer voice-key");
+        assert_eq!(got[0]["voice"], "alba");
+        assert_eq!(got[0]["stream_format"], "audio");
+        assert!(!d.path().join("args").exists(), "llama-tts was never run");
+    }
+
+    #[test]
+    fn the_first_sound_plays_before_the_sentence_is_finished() {
+        let d = tempfile::tempdir().unwrap();
+        let started = d.path().join("started");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("touch '{}'; cat > /dev/null", started.display()),
+        );
+        let (port, _) = fake_server(200, 3000);
+        let t = std::time::Instant::now();
+        let (s2, stop) = (started.clone(), Arc::new(AtomicBool::new(false)));
+        let stop2 = stop.clone();
+        let tts = fake_tts(d.path());
+        let v = voice(d.path());
+        let h = std::thread::spawn(move || {
+            speak(
+                &tts,
+                &v,
+                Some((port, "k".into())),
+                "Hello there, how are you?",
+                &player,
+                &stop2,
+            )
+        });
+        while !s2.exists() && t.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(h.join().unwrap(), Err("Stopped.".to_string()));
+    }
+
+    /// Says THREE through `port` into a player that keeps what it hears; gives up after 8 s.
+    fn heard_from(port: u16) -> String {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'", log.display()),
+        );
+        let tts = fake_tts(d.path());
+        let v = voice(d.path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let said = speak(
+                &tts,
+                &v,
+                Some((port, "k".into())),
+                THREE,
+                &player,
+                &AtomicBool::new(false),
+            );
+            let _ = tx.send(said);
+        });
+        let said = rx
+            .recv_timeout(std::time::Duration::from_secs(8))
+            .expect("a stalled voice held the sentence");
+        assert_eq!(said, Ok(()));
+        std::fs::read_to_string(&log).unwrap()
+    }
+
+    #[test]
+    fn a_resident_voice_gives_its_loudness_while_it_plays() {
+        let d = tempfile::tempdir().unwrap();
+        // a streamed WAV does not know its size: the server sends 0xFFFFFFFF
+        let (port, _) = fake_server_saying(200, 0, |_| vec![quiet_then_loud(Some(u32::MAX))]);
+        let player = fake(d.path(), "pw-play", "cat > /dev/null; sleep 0.4");
+        let mut heard = vec![];
+        speak_from(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            Some((port, "k".into())),
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                tx.send("Hello there.".to_string()).unwrap();
+                rx
+            },
+            &player,
+            &AtomicBool::new(false),
+            &mut |l| heard.push(l),
+        )
+        .unwrap();
+        assert!(heard.first().is_some_and(|l| *l < 0.05), "{heard:?}");
+        assert!(heard.iter().any(|l| *l > 0.8), "{heard:?}");
+    }
+
+    #[test]
+    fn a_voice_server_that_stalls_ends_the_sentence_and_llama_tts_says_the_rest() {
+        let (port, got) = fake_server(200, 60_000);
+        assert_eq!(
+            heard_from(port),
+            "RIFFThe second one comes after it.|And a third.|"
+        );
+        assert_eq!(
+            got.lock().unwrap().len(),
+            1,
+            "a failed voice is not asked again"
+        );
+    }
+
+    #[test]
+    fn a_voice_server_that_answers_nothing_hands_the_sentence_to_llama_tts() {
+        let (port, _) = fake_server_saying(200, 0, |_| vec![]);
+        assert_eq!(
+            heard_from(port),
+            "The first sentence is right here.|The second one comes after it.|And a third.|"
+        );
+    }
+
+    #[test]
+    fn a_voice_server_that_fails_hands_over_to_llama_tts() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'", log.display()),
+        );
+        let (port, got) = fake_server(500, 0);
+        let v = Voice {
+            speaker: Some("alba".into()),
+            ..voice(d.path())
+        };
+        speak(
+            &fake_tts(d.path()),
+            &v,
+            Some((port, "k".into())),
+            THREE,
+            &player,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "The first sentence is right here.|The second one comes after it.|And a third.|"
+        );
+        assert_eq!(
+            got.lock().unwrap().len(),
+            1,
+            "after one failure the rest goes to llama-tts"
+        );
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(args.contains("--tts-voice\nalba\n"), "{args}");
+        // a server that is not there at all is the same
+        std::fs::remove_file(&log).unwrap();
+        speak(
+            &fake_tts(d.path()),
+            &v,
+            Some((crate::router::free_port(), "k".into())),
+            "Just one.",
+            &player,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "Just one.|");
     }
 
     #[test]
@@ -475,6 +860,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         speak(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             "The first sentence is right here. The second one comes after it. And a third.",
             &player,
             &AtomicBool::new(false),
@@ -506,6 +892,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let r = speak(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             "The first sentence is right here. The second one comes after it. And a third.",
             &player,
             &stop,
@@ -537,6 +924,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let r = speak(
             &slow,
             &voice(d.path()),
+            None,
             "A long sentence with no end in sight",
             &player,
             &stop,
@@ -573,6 +961,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         speak_from(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             rx,
             &player,
             &AtomicBool::new(false),
@@ -597,6 +986,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let r = speak_from(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             rx,
             &player,
             &stop,
@@ -623,6 +1013,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let r = speak(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             "Hello there, how are you today?",
             &player,
             &AtomicBool::new(true),
@@ -637,6 +1028,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let e = speak(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             "Hello.",
             &player,
             &AtomicBool::new(false),
@@ -646,6 +1038,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
         let e = speak(
             &fake_tts(d.path()),
             &voice(d.path()),
+            None,
             "Hello.",
             &d.path().join("nowhere"),
             &AtomicBool::new(false),
@@ -673,6 +1066,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             Voice {
                 model: dir.join("Kokoro-82M-F32.gguf"),
                 mmproj: dir.join("mmproj-Kokoro-82M-F16.gguf"),
+                speaker: None,
             }
         );
         assert!(!called, "no progress when nothing is fetched");
