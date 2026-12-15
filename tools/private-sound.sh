@@ -34,5 +34,9 @@ for i in $(seq 50); do [ -S "$SND/pulse/native" ] && break; sleep 0.1; done
 unset PIPEWIRE_REMOTE
 export PIPEWIRE_RUNTIME_DIR="$SND" PULSE_SERVER="unix:$SND/pulse/native"
 pactl info > /dev/null || { echo "FAIL: the private sound server did not start"; exit 1; }
+# WirePlumber never links a stream pinned to the default device: these are the defaults, so a check's own never are
+pactl load-module module-null-sink sink_name=private_default > /dev/null
+pactl load-module module-remap-source master=private_default.monitor source_name=private_default_mic > /dev/null
+pactl set-default-sink private_default; pactl set-default-source private_default_mic
 # nothing real in it: no sound card, no Bluetooth
 ! pactl list short sinks | grep -q "alsa_\|bluez_" || { echo "FAIL: the private sound server sees real devices"; exit 1; }

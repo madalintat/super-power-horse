@@ -5,7 +5,8 @@
 # a small talk model, and said back into a STAND-IN player that keeps the sound
 # in files (never the speakers). Those files are written down again and must hold
 # the answers. Measures the time from the end of each question to the first sound
-# of its answer. The virtual devices are removed after, and Quit leaves no engine.
+# of its answer. All of it on a PipeWire of its own with no hardware (private-sound.sh),
+# ended after; once the conversation is over nothing may hold the microphone, and Quit leaves no engine.
 # usage: tools/check-talk.sh <horse binary> <screenshot dir>
 # needs piper for the questions (PIPER, PIPER_VOICE as in check-listen.sh)
 # CHECK_VOICE=<folder with a voice's two GGUFs>: copied into a models folder of the
@@ -73,8 +74,7 @@ fi
 
 load() { pactl load-module "$@" > /dev/null; }
 load module-null-sink sink_name=$V sink_properties=device.description=horse-check
-# a sound device, not a filter: WirePlumber drops a recording pinned to a filter
-load module-remap-source master=$V.monitor source_name=${V}_mic "source_properties=device.description=horse-check-mic device.class=sound"
+load module-remap-source master=$V.monitor source_name=${V}_mic source_properties=device.description=horse-check-mic
 load module-null-sink sink_name=${V}_speaker sink_properties=device.description=horse-check-speaker
 load module-loopback source=${V}_speaker.monitor sink=$V latency_msec=20
 load module-null-sink sink_name=${V}_person sink_properties=device.description=horse-check-person
