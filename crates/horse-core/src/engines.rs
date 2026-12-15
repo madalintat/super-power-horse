@@ -1,10 +1,9 @@
 //! The official llama.cpp build for this machine: which one, where it comes
 //! from, and proof it arrived intact (GitHub's published sha256 digest).
 use crate::machine::{Machine, Vendor};
-use sha2::{Digest, Sha256};
 use std::io;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// b13265 is the first official build we found that loads Cohere Transcribe (Listen).
@@ -69,28 +68,6 @@ pub fn asset_names(build: &str, v: Variant) -> Vec<String> {
             "llama-{build}-bin-ubuntu-{}-x64.tar.gz",
             v.as_str()
         )],
-    }
-}
-
-pub fn sha256_hex(path: &Path) -> io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    io::copy(&mut f, &mut h)?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Checks a download against GitHub's `sha256:<hex>` digest; a mismatch deletes it.
-pub fn verify(path: &Path, digest: &str) -> Result<(), String> {
-    let want = digest
-        .strip_prefix("sha256:")
-        .unwrap_or(digest)
-        .to_lowercase();
-    match sha256_hex(path) {
-        Ok(got) if got == want => Ok(()),
-        _ => {
-            let _ = std::fs::remove_file(path);
-            Err("The download was damaged and was deleted. Try again.".into())
-        }
     }
 }
 
@@ -177,32 +154,39 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-fn download(
-    url: &str,
-    to: &Path,
-    done: &mut u64,
-    total: u64,
+/// Fetches each `(url, sha256 digest, size)` into `into`, named as in its url,
+/// with [`crate::hub::fetch`]: checked against its digest, and carrying on from
+/// the part a stopped or broken-off try left there. A file fetched whole on an
+/// earlier try is kept.
+fn fetch_assets(
+    into: &Path,
+    wanted: &[(String, String, u64)],
     on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<(), String> {
-    let fail = |e: String| format!("Could not download the engine: {e}");
-    let resp = agent().get(url).call().map_err(|e| fail(e.to_string()))?;
-    let mut r = resp.into_reader();
-    let mut f = std::fs::File::create(to).map_err(|e| fail(e.to_string()))?;
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = r.read(&mut buf).map_err(|e| fail(e.to_string()))?;
-        if n == 0 {
-            return Ok(());
+    stop: &AtomicBool,
+) -> Result<Vec<PathBuf>, String> {
+    let total = wanted.iter().map(|w| w.2).sum();
+    let mut done = 0;
+    let mut files = vec![];
+    for (url, digest, size) in wanted {
+        let file = into.join(url.rsplit('/').next().unwrap_or_default());
+        if file.exists() {
+            done += size;
+        } else {
+            let sha = digest
+                .strip_prefix("sha256:")
+                .unwrap_or(digest)
+                .to_lowercase();
+            crate::hub::fetch(url, *size, &sha, &file, &mut done, total, on_progress, stop)?;
         }
-        f.write_all(&buf[..n]).map_err(|e| fail(e.to_string()))?;
-        *done += n as u64;
-        on_progress(*done, total);
+        files.push(file);
     }
+    Ok(files)
 }
 
 /// Path to `bin` in `dir`, downloading the release's `assets` from GitHub,
 /// checking each against its published sha256 and unpacking them first when
-/// it is not there yet. Nothing half-done is left behind.
+/// it is not there yet. Nothing half-unpacked is left behind; a stopped or
+/// broken-off download is kept in `<dir>.download` for the next try.
 fn ensure_release(
     dir: &Path,
     repo: &str,
@@ -210,13 +194,16 @@ fn ensure_release(
     assets: &[String],
     bin: &str,
     on_progress: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
     if let Some(found) = find_file(dir, bin) {
         return Ok(found);
     }
     let part = dir.with_extension("part");
+    let fetched = dir.with_extension("download");
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&fetched).map_err(|e| e.to_string())?;
     let result = (|| {
         let url = format!("https://api.github.com/repos/{repo}/releases/tags/{tag}");
         let release: serde_json::Value = agent()
@@ -248,21 +235,17 @@ fn ensure_release(
                 ))
             })
             .collect::<Result<_, String>>()?;
-        let total = wanted.iter().map(|w| w.2).sum();
-        let mut done = 0;
-        for (i, (url, digest, _)) in wanted.iter().enumerate() {
-            let file = part.join(format!("asset-{i}"));
-            download(url, &file, &mut done, total, on_progress)?;
-            verify(&file, digest)?;
-            if url.ends_with(".zip") {
-                unzip(&file, &part)
+        let files = fetch_assets(&fetched, &wanted, on_progress, stop)?;
+        for file in &files {
+            if file.extension().is_some_and(|e| e == "zip") {
+                unzip(file, &part)
             } else {
-                unpack(&file, &part)
+                unpack(file, &part)
             }
             .map_err(|e| format!("Could not unpack the engine: {e}"))?;
-            let _ = std::fs::remove_file(&file);
         }
         std::fs::rename(&part, dir).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&fetched);
         find_file(dir, bin).ok_or_else(|| format!("The engine download has no {bin} in it."))
     })();
     if result.is_err() {
@@ -289,11 +272,17 @@ pub fn ensure_llama_in(
         &assets,
         "llama-server",
         on_progress,
+        &AtomicBool::new(false),
     )
 }
 
 /// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
-pub fn ensure_sd(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
+/// Stopped by `stop`, its download carries on next time.
+pub fn ensure_sd(
+    m: &Machine,
+    on_progress: &mut dyn FnMut(u64, u64),
+    stop: &AtomicBool,
+) -> Result<PathBuf, String> {
     let asset = sd_asset(variant_for(m));
     let kind = if asset.ends_with("-vulkan.zip") {
         "vulkan"
@@ -310,6 +299,7 @@ pub fn ensure_sd(m: &Machine, on_progress: &mut dyn FnMut(u64, u64)) -> Result<P
         &[asset],
         "sd-server",
         on_progress,
+        stop,
     )
 }
 
@@ -388,12 +378,6 @@ mod tests {
             Some(driver),
         )
     }
-    fn tmp_file(bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("f.tar.gz");
-        std::fs::write(&p, bytes).unwrap();
-        (d, p)
-    }
 
     #[test]
     fn nvidia_driver_620_gets_cuda13() {
@@ -447,23 +431,34 @@ mod tests {
         );
     }
     #[test]
-    fn damaged_download_is_deleted() {
-        let (_d, f) = tmp_file(b"not the engine");
-        assert_eq!(
-            verify(&f, "sha256:00").unwrap_err(),
-            "The download was damaged and was deleted. Try again."
-        );
-        assert!(!f.exists());
-    }
-    #[test]
-    fn good_download_passes() {
-        let (_d, f) = tmp_file(b"abc");
-        assert!(verify(
-            &f,
-            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    fn stopping_the_engine_download_keeps_the_part_and_the_next_try_carries_on() {
+        use sha2::Digest;
+        use std::sync::atomic::Ordering;
+        let body = crate::hub::fake::body(3 << 20);
+        let hub = crate::hub::fake::Hub::start(body, None, true);
+        let digest = format!("sha256:{:x}", sha2::Sha256::digest(body));
+        let wanted = [(format!("{}/sd.zip", hub.base), digest, body.len() as u64)];
+        let d = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(false);
+        let err = fetch_assets(
+            d.path(),
+            &wanted,
+            &mut |done, _| {
+                if done >= 1 << 20 {
+                    stop.store(true, Ordering::SeqCst)
+                }
+            },
+            &stop,
         )
-        .is_ok());
-        assert!(f.exists());
+        .unwrap_err();
+        assert_eq!(err, "Stopped.");
+        let kept = std::fs::metadata(d.path().join("sd.zip.part"))
+            .unwrap()
+            .len();
+        assert!(kept >= 1 << 20 && kept < body.len() as u64, "{kept}");
+        let got = fetch_assets(d.path(), &wanted, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(&got[0]).unwrap(), body);
+        assert_eq!(hub.ranges()[1], format!("bytes={kept}-"));
     }
 
     #[test]

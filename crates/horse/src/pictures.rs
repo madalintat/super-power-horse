@@ -102,17 +102,17 @@ fn draw_one(
             cfg.models_dir.join("image").display()
         ))?;
         let m = machine::detect();
-        let bin = engines::ensure_sd(&m, &mut |got, total| {
-            on(waiting(&format!(
-                "Downloading the drawing engine, {} of {} MB",
-                got >> 20,
-                total >> 20
-            )))
-        })?;
-        // shortcut: the 43 MB download itself is not stoppable; Stop takes effect once it is in
-        if stop.load(Ordering::SeqCst) {
-            return Err("Stopped.".into());
-        }
+        let bin = engines::ensure_sd(
+            &m,
+            &mut |got, total| {
+                on(waiting(&format!(
+                    "Downloading the drawing engine, {} of {} MB",
+                    got >> 20,
+                    total >> 20
+                )))
+            },
+            stop,
+        )?;
         on(waiting("Starting the drawing engine"));
         let dir = engines::data_root().join("run");
         let mut s = draw::Server::start(&bin, &set, &dir)?;
