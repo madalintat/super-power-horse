@@ -718,6 +718,40 @@ async function spoken(script = PARIS) {
   await voiceSays(page, { kind: 'Speaking' });
   return page;
 }
+
+test('closing the panel while it listens turns the microphone off, and nothing heard then is asked', async () => {
+  for (const close of ['outside', 'hotkey']) {
+    const page = await talking(PARIS);
+    if (close === 'outside') await page.mouse.click(5, 700);
+    else {
+      await page.waitForFunction(() => window.__events?.['panel-hidden']);
+      await page.evaluate(() => window.__events['panel-hidden']({}));
+    }
+    assert.deepEqual((await calls(page, 'finish_record')).at(-1)?.[1], { keep: false }, close);
+    await heard(page, 'Room talk while hidden');
+    await page.waitForTimeout(200);
+    assert.equal((await calls(page, 'ask')).length, 0, `${close}: nothing asked`);
+    await page.close();
+  }
+});
+
+test('hidden by the hotkey while the answer is said, it never listens again', async () => {
+  const page = await spoken();
+  await page.evaluate(() => window.__events['panel-hidden']({}));
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'record')).length, 1);
+});
+
+test('a spoken answer that fails says why and does not listen again', async () => {
+  const page = await talking({ ...READY, pieces: [...words('Par'), { kind: 'Failed', text: 'The engine stopped.' }] });
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'record')).length, 1);
+  assert.match(await page.locator('.foot').innerText(), /The engine stopped\./);
+});
 const records = page => calls(page, 'record').then(c => c.length);
 
 test('one microphone, in Ask and in Draw, and only those two choices', async () => {
@@ -989,6 +1023,45 @@ test('an answer is read aloud only when asked, and pressing again stops it', asy
   assert.equal(await page.locator('.foot .state').innerText(), 'Stopped');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
   assert.equal(await records(page), 0, 'reading aloud never listens after');
+});
+
+test('an answer still being read moves up with its own Stop reading; the new answer reads itself', async () => {
+  const page = await answered();
+  await aloudBtn(page).click();
+  await page.fill('#q', 'And Italy?');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.turn.was').length === 1 && document.querySelector('.card').dataset.state === 'answered');
+  const old = page.locator('.turn.was .aloud');
+  assert.equal(await old.innerText(), 'Stop reading');
+  assert.equal(await aloudBtn(page).innerText(), 'Read aloud');
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Done' }));
+  assert.equal(await old.innerText(), 'Read aloud');
+  await aloudBtn(page).click();
+  assert.equal((await calls(page, 'say')).length, 2, 'the new answer is read, not the old one stopped');
+});
+
+test('Esc before the microphone is open throws the turn away, and a late start is ignored', async () => {
+  const page = await open(PARIS);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('#mic');
+  await page.waitForFunction(() => window.__ch.record);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.waitForTimeout(300);
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+  assert.notEqual(await page.locator('.foot .state').innerText(), 'Listening');
+  await heard(page);
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'ask')).length, 0);
+});
+
+test('choosing Draw while the microphone listens draws what was said', async () => {
+  const page = await talking(PARIS);
+  await page.click('.pick:text("Draw")');
+  await heard(page, 'A red fox in snow');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'draw'));
+  assert.equal((await calls(page, 'draw'))[0][1].prompt, 'A red fox in snow');
+  assert.equal((await calls(page, 'ask')).length, 0);
 });
 
 test('reading aloud ends by itself; Stop and the microphone cut it', async () => {

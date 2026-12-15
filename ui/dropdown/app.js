@@ -155,6 +155,9 @@ function archive() {
   old.querySelector('#hatch')?.remove();
   const fig = old.querySelector('figure'), img = fig.querySelector('img');
   if (fig.hidden || !img || img.hidden) fig.remove(); else fig.className = 'picture';
+  // an answer still being read takes its Stop reading up with it; the new answer starts unread
+  if (reading?.btn === aloud) { reading.btn = old.querySelector('.aloud'); setAloud(aloud, false); }
+  else setAloud(old.querySelector('.aloud'), false);
   past.append(old);
   asked.textContent = '';
   answer.textContent = '';
@@ -223,10 +226,11 @@ function send(q, spoken = false) {
     busy('speak', false);
     setTalk(null);
     if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
-    else if (me.done && !me.stopped) foot('Done', me.model);
+    else if (me.done && !me.stopped && !me.error) foot('Done', me.model);
     // the talk check goes on until nothing more is said: the hands-free end quits it
     if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''}` });
-    if (v.kind === 'Done') listenAgain();
+    // a failed answer keeps its reason on the card, and the microphone stays off
+    if (v.kind === 'Done' && !me.error) listenAgain();
   };
   invoke('ask', { messages: messages.slice(), on, speak: spoken, voice: said }).then(m => { me.model = m || ''; }, e => {
     if (voiceTurn === me) voiceTurn = null;
@@ -237,6 +241,7 @@ function send(q, spoken = false) {
 function finish(me, error) {
   if (me.done) return;
   me.done = true;
+  me.error = error;
   // a question with no answer is dropped, so the conversation keeps alternating
   if (me.words) messages.push(['assistant', me.words]);
   else messages.pop();
@@ -423,7 +428,7 @@ function listenAgain() {
   if (handsFree && !hearing && !drawing.active && !reading && mode === 'ask' && card.dataset.view === 'ask') listenTurn(true);
 }
 function listenTurn(again) {
-  const me = { talk: true, again, mode, done: false, recording: false, cancelled: false, clock: null };
+  const me = { talk: true, again, done: false, recording: false, cancelled: false, clock: null };
   hearing = me;
   pending = waitingFile = null;
   shelf.hide();
@@ -448,7 +453,8 @@ function listenTurn(again) {
       if (again && (!text || error === 'Nothing was heard.')) return foot('Ready', 'Nothing heard, so the microphone is off');
       return foot('Not heard', error || 'No speech was heard.');
     }
-    if (me.mode === 'draw') {
+    // the choice when the words arrive wins: Draw pressed while it listened draws them
+    if (mode === 'draw') {
       handsFree = false;
       return drawing.start(text);
     }
@@ -527,7 +533,7 @@ function readAloud(text, isAnswer, btn) {
   const end = error => {
     if (me !== reading) return;
     reading = null;
-    setAloud(btn, false);
+    setAloud(me.btn, false);
     busy('speak', false);
     setTalk(null);
     if (error === 'Stopped.') foot('Stopped');
@@ -637,7 +643,10 @@ $('#stop').addEventListener('click', () => {
 });
 
 /* closing: Esc, or a click anywhere outside the card; a hidden panel never listens again */
-const hide = () => { handsFree = false; invoke('hide_panel'); };
+// put away: a turn still listening is thrown away, and nothing listens again
+const putAway = () => { handsFree = false; if (hearing?.talk) hearing.finish(false); };
+const hide = () => { putAway(); invoke('hide_panel'); };
+window.__TAURI__.event?.listen('panel-hidden', putAway);
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && hearing?.talk) return hearing.finish(false);
   if (e.key === 'Escape' && !shelf.back()) hide();
@@ -648,7 +657,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('mousedown', e => { if (!card.contains(e.target)) hide(); });
 // put away by the hotkey or `horse toggle`, if the page is told
-document.addEventListener('visibilitychange', () => { if (document.hidden) handsFree = false; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) putAway(); });
 addEventListener('focus', () => input.focus());
 
 /* the live strands: listening, speaking, or thinking and writing */
