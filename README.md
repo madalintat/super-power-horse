@@ -238,9 +238,9 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 317 tests, no network, no GPU needed
+cargo test --workspace                          # 318 tests, no network, no GPU needed
 HORSE_EARS_DIR=~/.local/share/super-power-horse/ears cargo test -p horse-core ears::   # also on the real speech models, read only: hum, fans, a tone and chords are never a turn, one word is
-(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 129 tests in a real browser
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 135 tests in a real browser
 (cd ui/test && SHOTS_TO_DOCS=1 npm test)        # the same, refreshing the screenshots in docs/design/screens (else they go to ui/test/shots)
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
