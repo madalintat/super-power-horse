@@ -201,9 +201,13 @@ function send(q, spoken = false) {
         setTimeout(() => invoke('selftest_step', { step: 'quit' }), 2000);
       }
     }
-    if (v.kind === 'Done' && keepTalking) listenTurn();
+    // never over a picture being drawn or something else already listening or speaking
+    if (v.kind === 'Done' && keepTalking && !hearing && !drawing.active && !speakingNow) listenTurn();
   };
-  invoke('ask', { messages: messages.slice(), on, speak: aloud, voice: said }).then(m => { me.model = m || ''; }, e => finish(me, String(e)));
+  invoke('ask', { messages: messages.slice(), on, speak: aloud, voice: said }).then(m => { me.model = m || ''; }, e => {
+    if (voiceTurn === me) voiceTurn = null;
+    finish(me, String(e));
+  });
 }
 
 function finish(me, error) {
@@ -543,6 +547,8 @@ $('#record').addEventListener('click', () => {
 $('#cancel').addEventListener('click', () => hearing?.finish(false));
 
 $('#fresh').addEventListener('click', () => {
+  // a turn still listening belongs to the conversation being put away
+  if (hearing?.talk) hearing.finish(false);
   if (voiceTurn) invoke('stop_speaking');
   setVoice(null);
   drawing.clear();

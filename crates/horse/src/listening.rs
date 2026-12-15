@@ -179,6 +179,7 @@ pub fn record(
                         &mut |level| {
                             let _ = on.send(Heard::Level { level });
                         },
+                        horse_core::talk::TURN_LONGEST,
                     )?
                 } else {
                     keep_rx

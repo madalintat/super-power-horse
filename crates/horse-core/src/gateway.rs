@@ -217,8 +217,30 @@ impl Gateway {
         if NO_THINKING.contains(&asked.as_str()) && v.get("chat_template_kwargs").is_none() {
             v["chat_template_kwargs"] = json!({"enable_thinking": false});
         }
-        v["model"] = json!(self.resolve(Some(&asked))?);
+        let id = self.resolve(Some(&asked))?;
+        self.one_talk_model(&id);
+        v["model"] = json!(id);
         Ok(())
+    }
+
+    /// The engine keeps two models so the speech model can stay beside the
+    /// talk model; two talk models together would fill the memory, so the
+    /// others step off first. Best effort: the engine still answers if this fails.
+    fn one_talk_model(&self, id: &str) {
+        let (port, key, listen) = {
+            let r = self.routes.read().unwrap();
+            (
+                r.upstream,
+                r.upstream_key.clone(),
+                r.aliases.get("listen").cloned(),
+            )
+        };
+        for m in crate::live::list(port, &key).unwrap_or_default() {
+            let resident = m.state != crate::live::State::Unloaded;
+            if resident && m.id != id && Some(&m.id) != listen.as_ref() {
+                let _ = crate::live::unload(port, &key, &m.id);
+            }
+        }
     }
 
     /// Anthropic's Messages API, translated to the engine's chat and back.
@@ -639,6 +661,29 @@ mod tests {
             key,
             Some(body),
         )
+    }
+
+    #[test]
+    fn one_talk_model_at_a_time_the_speech_model_stays() {
+        let (g, up) = start_pair();
+        // the same reply serves the model list and the answer
+        up.answers(
+            200,
+            serde_json::json!({"data": [
+                {"id": "minicpm5-15b-a2.5b", "status": {"value": "loaded"}},
+                {"id": "cohere-transcribe-nano", "status": {"value": "loaded"}},
+                {"id": "lfm3-1.7b", "status": {"value": "unloaded"}},
+            ]}),
+        );
+        post(&g, Some(&g.key), r#"{"model":"quick","messages":[]}"#);
+        let got = up.got.lock().unwrap().clone();
+        let unloaded: Vec<_> = got
+            .iter()
+            .filter(|v| v["_path"] == "/models/unload")
+            .map(|v| v["model"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(unloaded, ["minicpm5-15b-a2.5b"]);
+        assert_eq!(got.last().unwrap()["model"], "lfm3-1.7b");
     }
 
     #[test]

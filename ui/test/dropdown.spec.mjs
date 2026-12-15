@@ -959,6 +959,48 @@ test('keep talking listens again when the voice is done; off, it waits for a pre
   }
 });
 
+test('New while it listens turns the microphone off, and nothing said then is asked', async () => {
+  // keep talking listens again after the answer, with New on the card
+  const page = await open({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('#keep');
+  await page.click('#mic');
+  await page.waitForFunction(() => window.__ch.record);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Speaking' });
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.click('#fresh');
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
+  await heard(page, 'Something said after New');
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'ask')).length, 1, 'only the first question');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+});
+
+test('keep talking never listens while a picture is being drawn', async () => {
+  const page = await open({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('#keep');
+  await page.click('#mic');
+  await page.waitForFunction(() => window.__ch.record);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Speaking' });
+  await page.click('.pick:text("Draw")');
+  await page.fill('#q', 'a lighthouse');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.draw);
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'record')).length, 1, 'no listening during the drawing');
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'drawing');
+});
+
 test('typed questions answer in words only, unless the conversation was started by voice; the voice can be turned off', async () => {
   const page = await open({ ...READY, pieces: [...words('Blue.'), { kind: 'Done' }] });
   await page.waitForSelector('.foot .state:text("Ready")');

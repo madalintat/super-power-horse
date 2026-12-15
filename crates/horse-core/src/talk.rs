@@ -133,6 +133,10 @@ impl Tail {
     }
 }
 
+/// The longest one spoken turn may last: a room that never goes quiet (a
+/// television, music) would otherwise keep the microphone on for good.
+pub const TURN_LONGEST: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Listens on `mic` until the turn is over: true when it was spoken and then
 /// quiet, or what `ended` says (it waits a moment for the person to end it:
 /// true keeps the recording, false throws it away).
@@ -140,11 +144,16 @@ pub fn wait_turn(
     mic: &crate::listen::Mic,
     ended: &mut dyn FnMut() -> Option<bool>,
     level: &mut dyn FnMut(f32),
+    longest: std::time::Duration,
 ) -> Result<bool, String> {
     let (mut turn, mut tail) = (Turn::new(), Tail::default());
+    let began = std::time::Instant::now();
     loop {
         if let Some(keep) = ended() {
             return Ok(keep);
+        }
+        if began.elapsed() > longest {
+            return Ok(true);
         }
         let heard = turn.hear(&tail.read(mic.file()));
         level(turn.level());
@@ -530,6 +539,39 @@ mod tests {
     }
 
     #[test]
+    fn a_room_that_never_goes_quiet_ends_the_turn_at_the_longest() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        // a television: loud from start to end
+        std::fs::write(dir.join("tv.wav"), wav(&tone(20.0, 0.3))).unwrap();
+        let recorder = script(
+            dir,
+            "pw-record",
+            &format!(
+                "for a; do out=$a; done; cat '{}' > \"$out\"; exec sleep 30",
+                dir.join("tv.wav").display()
+            ),
+        );
+        let mic = crate::listen::Mic::start(&recorder, None).unwrap();
+        let t = std::time::Instant::now();
+        let keep = wait_turn(
+            &mic,
+            &mut || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                None
+            },
+            &mut |_| {},
+            std::time::Duration::from_secs(1),
+        );
+        assert_eq!(keep, Ok(true));
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
     fn a_spoken_turn_is_heard_answered_and_said_while_the_answer_is_still_written() {
         use std::sync::atomic::AtomicBool;
         if std::process::Command::new("ffmpeg")
@@ -561,6 +603,7 @@ mod tests {
                 None
             },
             &mut |_| {},
+            TURN_LONGEST,
         );
         assert_eq!(keep, Ok(true), "the quiet after the question ends the turn");
         assert!(
