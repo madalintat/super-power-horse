@@ -196,17 +196,19 @@ pub fn speak(
         let _ = tx.send(piece);
     }
     drop(tx);
-    speak_from(tts, voice, rx, player, stop)
+    speak_from(tts, voice, rx, player, stop, &mut |_| {})
 }
 
 /// `speak`, for sentences that may still be coming (an answer being written):
-/// it ends when the sender is gone and everything sent was said.
+/// it ends when the sender is gone and everything sent was said. `level` hears
+/// how loud the sound playing is, every 50 ms, in step with the player.
 pub fn speak_from(
     tts: &Path,
     voice: &Voice,
     pieces: std::sync::mpsc::Receiver<String>,
     player: &Path,
     stop: &AtomicBool,
+    level: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
     let scratch = crate::listen::Scratch::new()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -250,6 +252,9 @@ pub fn speak_from(
                 return Err("Stopped.".to_string());
             }
             let wav = made?;
+            let loud = levels(&wav);
+            let began = std::time::Instant::now();
+            let mut shown = usize::MAX;
             let mut playing = Command::new(player)
                 .arg(&wav)
                 .spawn()
@@ -262,6 +267,13 @@ pub fn speak_from(
                     let _ = playing.kill();
                     let _ = playing.wait();
                     return Err("Stopped.".to_string());
+                }
+                // shortcut: timed from the start of the player, not its real clock; close
+                // enough for a line on the page, ask the player for its position if it drifts
+                let at = (began.elapsed().as_millis() / LEVEL_MS) as usize;
+                if at != shown {
+                    shown = at;
+                    level(loud.get(at).copied().unwrap_or(0.0));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));
             };
@@ -281,9 +293,86 @@ pub fn speak_from(
     })
 }
 
+const LEVEL_MS: u128 = 50;
+
+/// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
+/// empty for anything else.
+fn levels(wav: &Path) -> Vec<f32> {
+    let Ok(b) = std::fs::read(wav) else {
+        return vec![];
+    };
+    let (mut rate, mut channels, mut bits, mut pos) = (0usize, 1usize, 0u16, 12usize);
+    while pos + 8 <= b.len() {
+        let size = u32::from_le_bytes(b[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body = pos + 8;
+        if &b[pos..pos + 4] == b"fmt " && body + 16 <= b.len() {
+            channels = u16::from_le_bytes([b[body + 2], b[body + 3]]).max(1) as usize;
+            rate = u32::from_le_bytes(b[body + 4..body + 8].try_into().unwrap()) as usize;
+            bits = u16::from_le_bytes([b[body + 14], b[body + 15]]);
+        }
+        if &b[pos..pos + 4] == b"data" {
+            if bits != 16 || rate == 0 {
+                return vec![];
+            }
+            // a data size left unknown (0 or too big) means the rest of the file
+            let end = (body + size).min(b.len());
+            let end = if size == 0 { b.len() } else { end };
+            let window = rate * channels * LEVEL_MS as usize / 1000;
+            let samples: Vec<f32> = b[body..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
+                .collect();
+            return samples
+                .chunks(window.max(1))
+                .map(|w| {
+                    let rms = (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt();
+                    ((20.0 * rms.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+                })
+                .collect();
+        }
+        pos = body + size + size % 2;
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wav_gives_its_loudness_every_50_ms() {
+        let d = tempfile::tempdir().unwrap();
+        let rate = 24000u32;
+        // 100 ms of quiet, then 100 ms of a loud tone
+        let samples: Vec<i16> = (0..rate as usize / 5)
+            .map(|i| {
+                if i < rate as usize / 10 {
+                    0
+                } else {
+                    ((i as f32 * 0.1).sin() * 16000.0) as i16
+                }
+            })
+            .collect();
+        let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&[1, 0, 1, 0]);
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * 2).to_le_bytes());
+        w.extend_from_slice(&[2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
+        w.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        let f = d.path().join("a.wav");
+        std::fs::write(&f, &w).unwrap();
+        let l = levels(&f);
+        assert_eq!(l.len(), 4);
+        assert!(l[0] < 0.05 && l[1] < 0.05, "{l:?}");
+        assert!(l[2] > 0.8 && l[3] > 0.8, "{l:?}");
+        std::fs::write(&f, b"not a wav").unwrap();
+        assert!(levels(&f).is_empty());
+    }
 
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -487,6 +576,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             rx,
             &player,
             &AtomicBool::new(false),
+            &mut |_| {},
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "First.|Second.|");
@@ -504,7 +594,14 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             s2.store(true, Ordering::SeqCst);
         });
         let t = std::time::Instant::now();
-        let r = speak_from(&fake_tts(d.path()), &voice(d.path()), rx, &player, &stop);
+        let r = speak_from(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            rx,
+            &player,
+            &stop,
+            &mut |_| {},
+        );
         assert_eq!(r, Err("Stopped.".to_string()));
         assert!(t.elapsed() < std::time::Duration::from_secs(2));
         drop(tx); // still open all along: the answer was still being written
