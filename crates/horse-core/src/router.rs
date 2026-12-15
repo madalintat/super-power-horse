@@ -23,11 +23,26 @@ pub fn render_preset(models: &[LocalModel]) -> String {
         for (k, v) in &m.extra {
             let _ = writeln!(s, "{k} = {v}");
         }
+        // speech is written down on the processor (0.3 s for a spoken question), so
+        // it stays loaded beside the talk model instead of swapping it off the card each turn
+        if crate::models::is_transcriber(m) {
+            for (k, v) in [
+                ("device", "none"),
+                ("ngl", "0"),
+                ("no-mmproj-offload", "true"),
+            ] {
+                if !m.extra.iter().any(|(have, _)| have == k) {
+                    let _ = writeln!(s, "{k} = {v}");
+                }
+            }
+        }
     }
     s
 }
 
-/// Router flags: loopback only, one model loaded at a time, the memory-saving
+/// Router flags: loopback only, two models at a time (the speech model, on the
+/// processor, beside one talk model; a second talk model on the card pushes the
+/// first off through the memory margin), the memory-saving
 /// defaults, and models unloaded after 10 idle minutes.
 /// `key` locks the engine so only the gateway can use it.
 pub fn router_args(preset: &Path, port: u16, key: &str) -> Vec<String> {
@@ -35,7 +50,9 @@ pub fn router_args(preset: &Path, port: u16, key: &str) -> Vec<String> {
         "--models-preset",
         &preset.to_string_lossy(),
         "--models-max",
-        "1",
+        "2",
+        "--models-memory-margin",
+        "512",
         "--jinja",
         "--fit",
         "on",
@@ -196,7 +213,40 @@ mod tests {
     #[test]
     fn preset_round_trips_through_parse() {
         let m = models::parse_preset(include_str!("../tests/fixtures/models.ini"));
-        assert_eq!(models::parse_preset(&render_preset(&m)), m);
+        let once = render_preset(&m);
+        assert_eq!(render_preset(&models::parse_preset(&once)), once);
+        let back = models::parse_preset(&once);
+        let talkers = |v: &[LocalModel]| {
+            v.iter()
+                .filter(|m| !models::is_transcriber(m))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(talkers(&back), talkers(&m));
+    }
+
+    #[test]
+    fn the_speech_model_runs_on_the_processor_beside_a_talk_model() {
+        let m = models::parse_preset(include_str!("../tests/fixtures/models.ini"));
+        let p = render_preset(&m);
+        let cohere = p
+            .split("[cohere-transcribe-nano]")
+            .nth(1)
+            .unwrap()
+            .split("\n[")
+            .next()
+            .unwrap();
+        for want in ["device = none", "ngl = 0", "no-mmproj-offload = true"] {
+            assert!(cohere.contains(want), "{want} in {cohere}");
+        }
+        let talk = p
+            .split("[lfm3-1.7b]")
+            .nth(1)
+            .unwrap()
+            .split("\n[")
+            .next()
+            .unwrap();
+        assert!(!talk.contains("device"), "{talk}");
     }
 
     #[test]
@@ -206,7 +256,8 @@ mod tests {
             "--models-preset /p.ini",
             "--host 127.0.0.1",
             "--port 5000",
-            "--models-max 1",
+            "--models-max 2",
+            "--models-memory-margin 512",
             "--flash-attn on",
             "--cache-type-k q8_0",
             "--cache-type-v q8_0",
@@ -304,6 +355,6 @@ mod tests {
         let m = models::parse_preset(include_str!("../tests/fixtures/models.ini"));
         let _e = Engine::start(&fake_bin(d.path(), "exec sleep 5"), &m, d.path()).unwrap();
         let written = std::fs::read_to_string(d.path().join("models.ini")).unwrap();
-        assert_eq!(models::parse_preset(&written), m);
+        assert_eq!(written, render_preset(&m));
     }
 }
