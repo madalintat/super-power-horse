@@ -9,7 +9,7 @@ pub enum Heard {
     Listening,
     /// Speech, then a long enough quiet: the turn is over.
     Over,
-    /// Nothing said for the first ten seconds.
+    /// Nothing said for the first eight seconds.
     Nothing,
 }
 
@@ -19,8 +19,8 @@ const FRAME: usize = 320;
 const QUIET_END: usize = 60;
 /// Frames of sound that count as having said something: 0.2 s, so a click is not speech.
 const SPOKE: usize = 10;
-/// Frames with nothing said before giving up: 10 s.
-const NOTHING: usize = 500;
+/// Frames with nothing said before giving up: 8 s, which also ends a hands-free conversation.
+const NOTHING: usize = 400;
 
 /// The end-of-turn detector, fed 16 kHz mono samples as they are recorded.
 /// shortcut: loudness against the room's quietest moment; a voice-activity model
@@ -330,10 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_said_for_ten_seconds_gives_up() {
+    fn nothing_said_for_eight_seconds_gives_up() {
         let (h, at) = run(&tone(12.0, 0.0005)).unwrap();
         assert_eq!(h, Heard::Nothing);
-        assert!((9.9..=10.2).contains(&at), "gave up at {at} s");
+        assert!((7.9..=8.2).contains(&at), "gave up at {at} s");
     }
 
     #[test]
@@ -672,7 +672,7 @@ printf '%s|' "$t" > "$o""#,
             mmproj: dir.join("mm.gguf"),
             speaker: None,
         };
-        crate::speak::speak_from(&tts, &voice, None, rx, &player, &stop).unwrap();
+        crate::speak::speak_from(&tts, &voice, None, rx, &player, &stop, &mut |_| {}).unwrap();
 
         assert!(asked
             .recv()

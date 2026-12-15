@@ -14,20 +14,30 @@ body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-
 .sheet { position: relative; flex: 0 1 auto; min-height: 120px; overflow-y: auto; padding: var(--s6); }
 .card[data-state="rest"] .sheet { display: none; }
 .sheet canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.asked, .answer { position: relative; margin: 0; overflow-wrap: anywhere; }
-.asked { white-space: pre-wrap; }
-.answer > :first-child { margin-top: 0; }
-.answer > :last-child { margin-bottom: 0; }
-.answer p, .answer ul, .answer ol, .answer pre { margin: 0 0 var(--s3); }
-.answer ul, .answer ol { padding-left: var(--s5); }
-.answer li + li { margin-top: var(--s1); }
-.answer h3 { font-size: 18px; font-weight: 600; margin: var(--s4) 0 var(--s2); text-wrap: balance; }
-.answer strong { font-weight: 600; }
-.answer code { font-family: ui-monospace, monospace; font-size: .86em; background: var(--color-desk); border-radius: 4px; padding: 1px 4px; }
-.answer pre { background: var(--color-desk); border-radius: var(--r-ctl); padding: var(--s3); overflow-x: auto; font-size: 14px; line-height: 1.45; }
-.answer pre code { background: none; padding: 0; font-size: inherit; }
-.asked { color: var(--color-ink-3); margin-bottom: var(--s3); }
-.answer { font-size: 16px; line-height: 1.55; }
+.turn { position: relative; }
+:is(.asked, .q, .answer, .a) { position: relative; margin: 0; overflow-wrap: anywhere; }
+:is(.asked, .q) { white-space: pre-wrap; color: var(--color-ink-3); margin-bottom: var(--s3); }
+:is(.answer, .a) { font-size: 16px; line-height: 1.55; }
+:is(.answer, .a) > :first-child { margin-top: 0; }
+:is(.answer, .a) > :last-child { margin-bottom: 0; }
+:is(.answer, .a) :is(p, ul, ol, pre) { margin: 0 0 var(--s3); }
+:is(.answer, .a) :is(ul, ol) { padding-left: var(--s5); }
+:is(.answer, .a) li + li { margin-top: var(--s1); }
+:is(.answer, .a) h3 { font-size: 18px; font-weight: 600; margin: var(--s4) 0 var(--s2); text-wrap: balance; }
+:is(.answer, .a) strong { font-weight: 600; }
+:is(.answer, .a) code { font-family: ui-monospace, monospace; font-size: .86em; background: var(--color-desk); border-radius: 4px; padding: 1px 4px; }
+:is(.answer, .a) pre { background: var(--color-desk); border-radius: var(--r-ctl); padding: var(--s3); overflow-x: auto; font-size: 14px; line-height: 1.45; }
+:is(.answer, .a) pre code { background: none; padding: 0; font-size: inherit; }
+/* the conversation so far, above the newest turn */
+.past .turn { padding-bottom: var(--s4); margin-bottom: var(--s4); border-bottom: 1px solid var(--color-rule); }
+.past .picture { position: relative; margin: var(--s3) 0 0; width: 100%; max-width: 384px; aspect-ratio: 1; }
+.past .picture img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--r-ctl); }
+.aloud { display: inline-flex; align-items: center; gap: var(--s1); margin: var(--s2) 0 0 calc(-1 * var(--s3)); }
+.aloud[hidden] { display: none; }
+.aloud svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.aloud[aria-pressed="true"] { color: var(--color-pen); }
+.newest { display: none; position: sticky; bottom: 0; margin: var(--s3) 0 0 auto; background: var(--color-paper); }
+.card[data-behind] .newest { display: block; }
 .ask { padding: var(--s3) var(--s4) var(--s4); }
 .card:not([data-state="rest"]) .ask { border-top: 1px solid var(--color-rule); }
 .line { display: flex; align-items: center; gap: var(--s2); }
@@ -65,21 +75,16 @@ svg.work path { stroke: var(--color-pen); }
   color: var(--color-ink-2); background: var(--color-clear); border: 1px solid var(--color-rule); border-radius: 50%;
   transition: box-shadow .1s linear;
 }
-.mic svg, .voice svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.mic svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .mic:hover { color: var(--color-ink); background: var(--color-desk); }
 .mic:active { transform: translateY(1px); }
-.mic:focus-visible, .voice:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
-.card[data-mode]:not([data-mode="ask"]) .mic { display: none; }
+.mic:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
 .card[data-talk] .mic { color: var(--color-paper); background: var(--color-pen); border-color: var(--color-pen); }
 .card[data-talk="listening"] .mic { box-shadow: 0 0 0 calc(2px + var(--level, 0) * 8px) var(--color-pen-halo); }
 .card[data-talk] .stop { display: inline-block; }
-.keep { margin-left: auto; }
-.card[data-mode]:not([data-mode="ask"]) .keep { display: none; }
-.card[data-state="asking"] .keep { visibility: visible; }
-.voice { display: none; place-items: center; padding: var(--s1) var(--s2); }
-.card[data-voice] .voice { display: inline-grid; }
-.voice .mute, .card[data-voice="off"] .voice .waves { display: none; }
-.card[data-voice="off"] .voice .mute { display: inline; }
+/* the live strands: pen lines that move only while the machine listens, speaks or thinks */
+#live { display: none; width: 100%; height: 44px; }
+.card[data-live] #live { display: block; }
 .card[data-talk] :is(#sheets, #models) { display: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
 /* views: ask (sheet and box) or models (the shelf) */
@@ -145,9 +150,6 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .card[data-state="asking"] #models { display: none; }
 .card:is([data-state="asking"], [data-state="drawing"], [data-view="models"]) #sheets { display: none; }
 #fresh { display: none; }
-#record, #cancel { display: none; }
-.card[data-mode="listen"]:is([data-state="rest"], [data-state="answered"])[data-view="ask"] #record { display: inline-block; }
-.card[data-recording="yes"] #cancel { display: inline-block; }
 .card[data-state="answered"][data-view="ask"] #fresh { display: inline-block; }
 /* Draw: the hatching while it draws, then the picture */
 .card[data-state="drawing"] .stop { display: inline-block; }

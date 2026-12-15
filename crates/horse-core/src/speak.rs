@@ -4,6 +4,7 @@ use crate::hub::{self, Fit, HubFile, Pick};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const VOICE_REPO: &str = "ggml-org/Kokoro-82M-GGUF";
 /// The voice's two files: name, size and sha256, as Hugging Face publishes them.
@@ -202,7 +203,7 @@ pub fn speak(
         let _ = tx.send(piece);
     }
     drop(tx);
-    speak_from(tts, voice, server, rx, player, stop)
+    speak_from(tts, voice, server, rx, player, stop, &mut |_| {})
 }
 
 /// The words spoken by a resident voice server, as a WAV that streams while it is
@@ -239,7 +240,8 @@ const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) 
 type Sound = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
 
 /// `speak`, for sentences that may still be coming (an answer being written):
-/// it ends when the sender is gone and everything sent was said.
+/// it ends when the sender is gone and everything sent was said. `level` hears
+/// how loud the sound playing is, every 50 ms, in step with the player.
 pub fn speak_from(
     tts: &Path,
     voice: &Voice,
@@ -247,6 +249,7 @@ pub fn speak_from(
     pieces: std::sync::mpsc::Receiver<String>,
     player: &Path,
     stop: &AtomicBool,
+    level: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
     let scratch = crate::listen::Scratch::new()?;
     let (tx, rx) = std::sync::mpsc::sync_channel::<Sound>(1);
@@ -340,12 +343,17 @@ pub fn speak_from(
                 }
             };
             let Some(first) = first else { continue };
+            let began = std::time::Instant::now();
+            let mut shown = usize::MAX;
             let mut playing = Command::new(player)
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Could not play the sound: {e}"))?;
             let mut input = playing.stdin.take().expect("piped");
+            // the sound given to the player so far, for its loudness
+            let given = Arc::new(Mutex::new(first.clone()));
+            let giving = given.clone();
             s.spawn(move || {
                 use std::io::Write;
                 if input.write_all(&first).is_err() {
@@ -353,7 +361,9 @@ pub fn speak_from(
                 }
                 loop {
                     match sound.recv_timeout(std::time::Duration::from_millis(30)) {
-                        Ok(Ok(b)) if input.write_all(&b).is_ok() => {}
+                        Ok(Ok(b)) if input.write_all(&b).is_ok() => {
+                            giving.lock().unwrap().extend_from_slice(&b)
+                        }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                             if !stop.load(Ordering::SeqCst) => {}
                         _ => return, // the end of the sentence closes the player's input
@@ -368,6 +378,18 @@ pub fn speak_from(
                     let _ = playing.kill();
                     let _ = playing.wait();
                     return stopped();
+                }
+                // shortcut: timed from the start of the player, not its real clock; close
+                // enough for a line on the page, ask the player for its position if it drifts
+                let at = (began.elapsed().as_millis() / LEVEL_MS) as usize;
+                if at != shown {
+                    shown = at;
+                    level(
+                        levels(&given.lock().unwrap())
+                            .get(at)
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));
             };
@@ -386,9 +408,84 @@ pub fn speak_from(
     })
 }
 
+const LEVEL_MS: u128 = 50;
+
+/// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
+/// empty for anything else.
+fn levels(b: &[u8]) -> Vec<f32> {
+    let (mut rate, mut channels, mut bits, mut pos) = (0usize, 1usize, 0u16, 12usize);
+    while pos + 8 <= b.len() {
+        let size = u32::from_le_bytes(b[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body = pos + 8;
+        if &b[pos..pos + 4] == b"fmt " && body + 16 <= b.len() {
+            channels = u16::from_le_bytes([b[body + 2], b[body + 3]]).max(1) as usize;
+            rate = u32::from_le_bytes(b[body + 4..body + 8].try_into().unwrap()) as usize;
+            bits = u16::from_le_bytes([b[body + 14], b[body + 15]]);
+        }
+        if &b[pos..pos + 4] == b"data" {
+            if bits != 16 || rate == 0 {
+                return vec![];
+            }
+            // a data size left unknown (0 or too big) means the rest of the file
+            let end = (body + size).min(b.len());
+            let end = if size == 0 { b.len() } else { end };
+            let window = rate * channels * LEVEL_MS as usize / 1000;
+            let samples: Vec<f32> = b[body..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
+                .collect();
+            return samples
+                .chunks(window.max(1))
+                .map(|w| {
+                    let rms = (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt();
+                    ((20.0 * rms.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+                })
+                .collect();
+        }
+        pos = body + size + size % 2;
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 100 ms of quiet, then 100 ms of a loud tone, as a 16-bit WAV of `data_size`.
+    fn quiet_then_loud(data_size: Option<u32>) -> Vec<u8> {
+        let rate = 24000u32;
+        let samples: Vec<i16> = (0..rate as usize / 5)
+            .map(|i| {
+                if i < rate as usize / 10 {
+                    0
+                } else {
+                    ((i as f32 * 0.1).sin() * 16000.0) as i16
+                }
+            })
+            .collect();
+        let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&[1, 0, 1, 0]);
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * 2).to_le_bytes());
+        w.extend_from_slice(&[2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&data_size.unwrap_or(samples.len() as u32 * 2).to_le_bytes());
+        w.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        w
+    }
+
+    #[test]
+    fn a_wav_gives_its_loudness_every_50_ms() {
+        let w = quiet_then_loud(None);
+        let l = levels(&w);
+        assert_eq!(l.len(), 4);
+        assert!(l[0] < 0.05 && l[1] < 0.05, "{l:?}");
+        assert!(l[2] > 0.8 && l[3] > 0.8, "{l:?}");
+        assert!(levels(b"not a wav").is_empty());
+    }
 
     fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -424,14 +521,16 @@ printf '%s|' "$t" > "$o""#,
     /// A resident voice server: says each sentence as `RIFF<words>|`, in two pieces
     /// `gap` apart, and keeps what it was asked. `status` other than 200 refuses.
     fn fake_server(status: u16, gap: u64) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
-        fake_server_saying(status, gap, |w| vec!["RIFF".into(), format!("{w}|")])
+        fake_server_saying(status, gap, |w| {
+            vec![b"RIFF".to_vec(), format!("{w}|").into_bytes()]
+        })
     }
 
     /// `fake_server`, sending what `parts` makes of the words, the last piece `gap` late.
     fn fake_server_saying(
         status: u16,
         gap: u64,
-        parts: fn(&str) -> Vec<String>,
+        parts: fn(&str) -> Vec<Vec<u8>>,
     ) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
@@ -457,7 +556,7 @@ printf '%s|' "$t" > "$o""#,
                     continue;
                 }
                 std::thread::spawn(move || {
-                    struct Two(Vec<String>, u64);
+                    struct Two(Vec<Vec<u8>>, u64);
                     impl std::io::Read for Two {
                         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                             if self.0.is_empty() {
@@ -467,7 +566,7 @@ printf '%s|' "$t" > "$o""#,
                                 std::thread::sleep(std::time::Duration::from_millis(self.1));
                             }
                             let c = self.0.remove(0);
-                            buf[..c.len()].copy_from_slice(c.as_bytes());
+                            buf[..c.len()].copy_from_slice(&c);
                             Ok(c.len())
                         }
                     }
@@ -592,6 +691,31 @@ printf '%s|' "$t" > "$o""#,
             .expect("a stalled voice held the sentence");
         assert_eq!(said, Ok(()));
         std::fs::read_to_string(&log).unwrap()
+    }
+
+    #[test]
+    fn a_resident_voice_gives_its_loudness_while_it_plays() {
+        let d = tempfile::tempdir().unwrap();
+        // a streamed WAV does not know its size: the server sends 0xFFFFFFFF
+        let (port, _) = fake_server_saying(200, 0, |_| vec![quiet_then_loud(Some(u32::MAX))]);
+        let player = fake(d.path(), "pw-play", "cat > /dev/null; sleep 0.4");
+        let mut heard = vec![];
+        speak_from(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            Some((port, "k".into())),
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                tx.send("Hello there.".to_string()).unwrap();
+                rx
+            },
+            &player,
+            &AtomicBool::new(false),
+            &mut |l| heard.push(l),
+        )
+        .unwrap();
+        assert!(heard.first().is_some_and(|l| *l < 0.05), "{heard:?}");
+        assert!(heard.iter().any(|l| *l > 0.8), "{heard:?}");
     }
 
     #[test]
@@ -841,6 +965,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             rx,
             &player,
             &AtomicBool::new(false),
+            &mut |_| {},
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "First.|Second.|");
@@ -865,6 +990,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             rx,
             &player,
             &stop,
+            &mut |_| {},
         );
         assert_eq!(r, Err("Stopped.".to_string()));
         assert!(t.elapsed() < std::time::Duration::from_secs(2));

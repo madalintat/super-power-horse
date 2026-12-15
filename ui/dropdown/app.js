@@ -1,14 +1,17 @@
-// The dropdown: one box; the answer is written onto the sheet while the horse runs.
+// The dropdown: one box, Ask or Draw, and one microphone for both.
+// The whole conversation stays on the sheet; each answer can be read aloud.
 import { HORSE, HORSE_VIEWBOX, GALLOP, STILL } from './horse.js';
 import { render } from './markdown.js';
 import { setupModels, setupFirstRun } from './models.js';
 import { setupDrawing } from './drawing.js';
+import { setupLive } from './live.js';
 import { placeCard } from './place.js';
 import { trace, clear } from './trace.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
 const card = $('.card'), input = $('#q'), asked = $('.asked'), answer = $('.answer');
+const sheet = $('.sheet'), past = $('.past'), turn = $('.turn'), aloud = $('.turn .aloud');
 const horse = $('svg.horse'), stateEl = $('.state'), detailEl = $('.detail');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -83,8 +86,7 @@ async function poll() {
   if (selftest?.startsWith('record:')) {
     const secs = Number(selftest.slice(7));
     selftest = 'listening';
-    pickMode('listen');
-    record();
+    writeDown('From the microphone', 'record', {}, true);
     const me = hearing;
     const wait = setInterval(() => {
       if (!me.recording) return;
@@ -93,17 +95,16 @@ async function poll() {
       setTimeout(() => me.finish(true), secs * 1000);
     }, 100);
   }
-  // HORSE_SELFTEST=listen:<file>: write a real recording down, report, quit
+  // HORSE_SELFTEST=listen:<file>: its path given in the box, as a person would paste it
   if (selftest?.startsWith('listen:')) {
     const file = selftest.slice(7);
     selftest = 'listening';
-    pickMode('listen');
-    hear(file);
+    window.horseAsk(file);
   }
   if (selftest?.startsWith('draw:')) {
     const prompt = selftest.slice(5);
     selftest = 'drawing';
-    document.querySelector('.pick[data-mode="draw"]').click();
+    pickMode('draw');
     drawing.start(prompt);
   }
   if (selftest?.startsWith('get:')) {
@@ -121,14 +122,11 @@ async function poll() {
   if (selftest?.startsWith('speak:')) {
     const words = selftest.slice(6);
     selftest = 'speaking';
-    pickMode('speak');
-    say(words);
+    readAloud(words, false, null);
   }
-  // HORSE_SELFTEST=talk:<turns>: talk that many turns hands-free, report each step, quit
-  if (selftest?.startsWith('talk:')) {
-    turnsLeft = Number(selftest.slice(5));
+  // HORSE_SELFTEST=talk: talk hands-free, report each step, quit when nothing more is said
+  if (selftest === 'talk') {
     selftest = 'talking';
-    if (turnsLeft > 1) $('#keep').click();
     talkPress();
   }
   if (selftest?.startsWith('ask:')) {
@@ -147,10 +145,45 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
-/* asking */
+/* the conversation: a finished turn moves up the sheet, newest at the bottom */
+function archive() {
+  if (!['answered', 'drawn'].includes(card.dataset.state) || !(asked.textContent || answer.textContent)) return drawing.clear();
+  const old = turn.cloneNode(true);
+  old.className = 'turn was';
+  old.querySelector('.asked').className = 'q';
+  old.querySelector('.answer').className = 'a';
+  old.querySelector('#hatch')?.remove();
+  const fig = old.querySelector('figure'), img = fig.querySelector('img');
+  if (fig.hidden || !img || img.hidden) fig.remove(); else fig.className = 'picture';
+  // an answer still being read takes its Stop reading up with it; the new answer starts unread
+  if (reading?.btn === aloud) { reading.btn = old.querySelector('.aloud'); setAloud(aloud, false); }
+  else setAloud(old.querySelector('.aloud'), false);
+  past.append(old);
+  asked.textContent = '';
+  answer.textContent = '';
+  aloud.hidden = true;
+  drawing.clear();
+  stick = true;
+}
+
+let stick = true;            // follow the newest words, unless the person scrolled up to read
+let anchor = 'end';          // an answer is followed as it is written; a picture or a recording's words from their start
+const behind = () => card.toggleAttribute('data-behind', !stick && sheet.scrollHeight > sheet.clientHeight + 24);
+function follow() {
+  if (stick) sheet.scrollTop = anchor === 'start' ? turn.offsetTop - 24 : sheet.scrollHeight;
+  behind();
+}
+sheet.addEventListener('scroll', () => {
+  stick = sheet.scrollHeight - sheet.scrollTop - sheet.clientHeight < 24;
+  behind();
+});
+new MutationObserver(follow).observe(sheet, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['src', 'hidden'] });
+$('#newest').addEventListener('click', () => { stick = true; follow(); });
+
+/* asking: a spoken question is answered aloud too, a typed one only in words */
 function send(q, spoken = false) {
-  // a conversation started by voice is answered aloud until New, or until the voice is turned off
-  if (spoken && voice === null) setVoice(true);
+  archive();
+  anchor = 'end';
   // whole turns only, oldest first, so it always starts with a question
   messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
@@ -162,6 +195,7 @@ function send(q, spoken = false) {
   clearTrace();
   const me = { stopped: false, words: '', model: '' };
   current = me;
+  liveNow();
   const on = new Channel();
   on.onmessage = piece => {
     if (me !== current || me.stopped) return;
@@ -170,16 +204,15 @@ function send(q, spoken = false) {
       foot('Writing', me.model);
       me.words += piece.text;
       answer.replaceChildren(render(me.words));
-      $('.sheet').scrollTop = $('.sheet').scrollHeight;
       return;
     }
     finish(me, piece.kind === 'Failed' ? piece.text : null);
   };
-  const aloud = voice === true;
-  if (aloud) voiceTurn = me;
+  if (spoken) voiceTurn = me;
   const said = new Channel();
   said.onmessage = v => {
     if (me !== voiceTurn) return;
+    if (v.kind === 'Level') return live.level(v.level);
     if (v.kind === 'Waiting') return foot('Speaking', v.text);
     if (v.kind === 'Speaking') {
       me.speaking = true;
@@ -193,18 +226,13 @@ function send(q, spoken = false) {
     busy('speak', false);
     setTalk(null);
     if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
-    else if (me.done && !me.stopped) foot('Done', me.model);
-    if (selftest === 'talking') {
-      invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''}` });
-      if (--turnsLeft <= 0) {
-        keepOn(false);
-        setTimeout(() => invoke('selftest_step', { step: 'quit' }), 2000);
-      }
-    }
-    // never over a picture being drawn or something else already listening or speaking
-    if (v.kind === 'Done' && keepTalking && !hearing && !drawing.active && !speakingNow) listenTurn();
+    else if (me.done && !me.stopped && !me.error) foot('Done', me.model);
+    // the talk check goes on until nothing more is said: the hands-free end quits it
+    if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''}` });
+    // a failed answer keeps its reason on the card, and the microphone stays off
+    if (v.kind === 'Done' && !me.error) listenAgain();
   };
-  invoke('ask', { messages: messages.slice(), on, speak: aloud, voice: said }).then(m => { me.model = m || ''; }, e => {
+  invoke('ask', { messages: messages.slice(), on, speak: spoken, voice: said }).then(m => { me.model = m || ''; }, e => {
     if (voiceTurn === me) voiceTurn = null;
     finish(me, String(e));
   });
@@ -213,11 +241,17 @@ function send(q, spoken = false) {
 function finish(me, error) {
   if (me.done) return;
   me.done = true;
+  me.error = error;
   // a question with no answer is dropped, so the conversation keeps alternating
   if (me.words) messages.push(['assistant', me.words]);
   else messages.pop();
   show('answered');
   busy('answer', false);
+  liveNow();
+  if (me.words) {
+    aloud.dataset.words = me.words;
+    aloud.hidden = false;
+  }
   if (error) {
     foot('Stopped', error);
     if (selftest === 'talking') invoke('selftest_step', { step: `Failed ${error}` }).then(() => invoke('selftest_step', { step: 'quit' }));
@@ -233,9 +267,9 @@ function finish(me, error) {
   }
 }
 
-/* Ask or Draw: what Enter does with the words */
+/* Ask or Draw: what Enter, or the microphone, does with the words */
 let mode = 'ask';
-const PLACEHOLDER = { ask: 'What do you want?', draw: 'Describe a picture', listen: 'Drop a recording, or paste its path', speak: 'Type something to hear it' };
+const PLACEHOLDER = { ask: 'Ask anything', draw: 'Describe a picture' };
 document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('click', () => {
   mode = b.dataset.mode;
   card.dataset.mode = mode;
@@ -243,8 +277,13 @@ document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('c
   input.placeholder = PLACEHOLDER[mode];
   input.focus();
 }));
+function pickMode(m) {
+  document.querySelector(`.pick[data-mode="${m}"]`)?.click();
+}
 const drawing = setupDrawing({
   invoke, Channel, busy, foot, show,
+  // a new picture, or Again, leaves the last one in the conversation above it
+  before: () => { archive(); anchor = 'start'; pending = waitingFile = null; shelf.hide(); clearTrace(); },
   // the end-to-end check (HORSE_SELFTEST=draw:<description>): report each piece, quit when done
   onPiece: p => {
     if (selftest !== 'drawing') return;
@@ -253,31 +292,24 @@ const drawing = setupDrawing({
   },
 });
 
+// a recording or a video, by where it is: written down, whatever is chosen
+const RECORDING = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|wma|webm|mp4|mkv|mov|avi|m4v)$/i;
+const isRecording = s => {
+  const p = s.replace(/^['"]|['"]$/g, '');
+  return /^(\/|~\/|file:\/\/)/.test(p) && RECORDING.test(p);
+};
+
 $('.ask').addEventListener('submit', e => {
   e.preventDefault();
   if (hearing?.talk) return hearing.finish(true);
   const q = input.value.trim();
   if (!q || card.dataset.state === 'asking' || drawing.active) return;
-  if (mode === 'listen') {
-    input.value = '';
-    return hear(q);
-  }
-  if (mode === 'speak') {
-    input.value = '';
-    return say(q);
-  }
-  if (mode === 'draw') {
-    input.value = '';
-    pending = null;  // the newer request wins; never answer over a drawing
-    waitingFile = null;
-    shelf.hide();
-    clearTrace();
-    return drawing.start(q);
-  }
-  drawing.clear();
   input.value = '';
+  if (isRecording(q)) return hear(q);
+  if (mode === 'draw') return drawing.start(q);
   waitingFile = null;
   if (status.kind !== 'Ready') {
+    archive();
     pending = q;
     asked.textContent = q;
     answer.textContent = '';
@@ -287,41 +319,48 @@ $('.ask').addEventListener('submit', e => {
   }
   send(q);
 });
+// typing takes over from the voice: the hands-free conversation ends
+input.addEventListener('input', () => {
+  handsFree = false;
+  if (hearing?.talk) hearing.finish(false);
+});
 
-/* Listen: a recording's words written down; they stay plain text */
-let hearing = null;          // the recording being written down
+/* a recording's words written down; they stay plain text */
+let hearing = null;          // the recording being written down, or the question being heard
 let waitingFile = null;      // a recording given before the engine was ready
+const fileName = p => {
+  const name = p.replace(/['"]$/, '').split('/').pop();
+  try { return p.includes('file://') ? decodeURIComponent(name) : name; } catch { return name; }
+};
 function hear(path) {
   if (status.kind !== 'Ready') {
+    archive();
     waitingFile = path;
     pending = null;  // the newest request wins
-    asked.textContent = path.split('/').pop();
+    asked.textContent = fileName(path);
     answer.textContent = '';
     show('waiting');
     return foot('Getting ready', 'Your recording goes in as soon as it is');
   }
   waitingFile = null;
-  writeDown(path.split('/').pop(), 'listen_file', { path });
+  writeDown(fileName(path), 'listen_file', { path });
 }
 
-/* the microphone: on until Stop (written down) or Cancel (thrown away) */
-function record() {
-  writeDown('From the microphone', 'record', {}, true);
-}
-
+// `mic` only for the microphone check (HORSE_SELFTEST=record): the panel's microphone is Talk
 function writeDown(title, command, args, mic = false) {
+  archive();
+  anchor = 'start';
   const me = { done: false, recording: false, mic, clock: null };
   hearing = me;
   pending = null;
-  drawing.clear();
   shelf.hide();
   clearTrace();
   asked.textContent = title;
   answer.textContent = '';
   show('asking');
   busy('listen', true);
-  foot('Listening', mic ? 'Opening the microphone' : 'Getting the speech model ready');
-  const stopClock = () => { clearInterval(me.clock); me.recording = false; delete card.dataset.recording; };
+  foot('Writing down', mic ? 'Opening the microphone' : title);
+  const stopClock = () => { clearInterval(me.clock); me.recording = false; };
   const end = (text, error) => {
     if (me.done || me !== hearing) return;
     me.done = true;
@@ -332,98 +371,75 @@ function writeDown(title, command, args, mic = false) {
     }
     hearing = null;
     busy('listen', false);
-    if (me.cancelled) {
-      asked.textContent = '';
-      show('rest');
-      foot('Ready', 'Ask anything');
-      return input.focus();
-    }
     show('answered');
     if (error) return foot('Not written down', error);
     answer.textContent = text || '';
-    foot('Written down', text ? (mic ? '' : title) : 'No speech was heard in it.');
+    foot('Written down', text ? title : 'No speech was heard in it.');
   };
   me.finish = keep => {
     if (!me.recording) return;
     stopClock();
-    me.cancelled = !keep;
-    foot('Listening', 'Getting the speech model ready');
     invoke('finish_record', { keep });
   };
   const on = new Channel();
   on.onmessage = p => {
     if (me !== hearing) return;
     if (p.kind === 'Recording') {
-      me.opened = true;
-      if (me.cancelled) return;
       me.recording = true;
-      card.dataset.recording = 'yes';
       const t0 = Date.now();
-      const tick = () => {
-        const s = Math.floor((Date.now() - t0) / 1000);
-        foot('Recording', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
-      };
-      tick();
-      me.clock = setInterval(tick, 250);
+      me.clock = setInterval(() => foot('Recording', `${Math.floor((Date.now() - t0) / 1000)} s`), 250);
       return;
     }
     if (p.kind === 'Piece') {
-      stopClock();  // the recording is over (Stop, or the app's time limit): now it is written down
+      stopClock();
       if (selftest === 'listening') invoke('selftest_step', { step: `piece ${p.done} of ${p.total}` });
-      return foot('Listening', `Piece ${p.done} of ${p.total}`);
+      return foot('Writing down', `${title}, piece ${p.done} of ${p.total}`);
     }
     end(p.text, p.kind === 'Failed' ? p.text : null);
   };
   invoke(command, { ...args, on }).catch(e => end(null, String(e)));
 }
-/* Talk: say a question, hear the answer said back */
-const micBtn = $('#mic'), keepBtn = $('#keep'), voiceBtn = $('#voice');
-let voice = null;            // this conversation's voice: null (never spoken in), true, or false (turned off)
+
+/* the microphone: in Ask the words are a question answered aloud, in Draw a picture */
+const micBtn = $('#mic');
 let voiceTurn = null;        // the answer being said out loud
-let keepTalking = false;     // listen again when an answer has been said
-let turnsLeft = 0;           // the talk check's turns
+let handsFree = false;       // a spoken conversation: listen again when the answer has been said
 function setTalk(s) {
   if (s) card.dataset.talk = s; else delete card.dataset.talk;
   micBtn.setAttribute('aria-pressed', String(s === 'listening'));
-}
-function setVoice(v) {
-  voice = v;
-  if (v === null) delete card.dataset.voice; else card.dataset.voice = v ? 'on' : 'off';
-  voiceBtn.setAttribute('aria-pressed', String(!!v));
-  voiceBtn.setAttribute('aria-label', v ? 'Voice on' : 'Voice off');
-  voiceBtn.title = v ? 'Answers in this conversation are said out loud. Press to turn the voice off.' : 'The voice is off. Press to hear the answers again.';
-}
-function keepOn(on) {
-  keepTalking = on;
-  keepBtn.setAttribute('aria-pressed', String(on));
+  liveNow();
 }
 function talkPress() {
   if (hearing?.talk) return hearing.finish(true);  // pressed again: that was the question
-  if (hearing || drawing.active || speakingNow) return;
+  if (hearing || drawing.active) return;
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
   // barge in: whatever is being written or said stops, and it listens
+  if (reading) quiet();
   if ((current && !current.done) || voiceTurn) {
     invoke('stop');
     if (current && !current.done) { current.stopped = true; finish(current, null); }
     voiceTurn = null;
     busy('speak', false);
   }
-  listenTurn();
+  listenTurn(false);
 }
-function listenTurn() {
-  const me = { talk: true, done: false, recording: false, opened: false, cancelled: false, clock: null };
+// like a phone call; never over a picture, a reading, or anything else listening
+function listenAgain() {
+  if (handsFree && !hearing && !drawing.active && !reading && mode === 'ask' && card.dataset.view === 'ask') listenTurn(true);
+}
+function listenTurn(again) {
+  const me = { talk: true, again, done: false, recording: false, cancelled: false, clock: null };
   hearing = me;
   pending = waitingFile = null;
-  drawing.clear();
   shelf.hide();
   busy('listen', true);
   setTalk('listening');
-  foot('Listening', 'Opening the microphone');
-  const quiet = () => { clearInterval(me.clock); me.recording = false; card.style.removeProperty('--level'); };
+  foot('Listening', again ? 'Say the next question' : 'Opening the microphone');
+  const still = () => { clearInterval(me.clock); me.recording = false; card.style.removeProperty('--level'); };
   const end = (text, error) => {
     if (me.done || me !== hearing) return;
     me.done = true;
-    quiet();
+    still();
     hearing = null;
     busy('listen', false);
     if (card.dataset.talk !== 'speaking') setTalk(null);
@@ -432,20 +448,30 @@ function listenTurn() {
       if (error || !text) setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
     }
     if (me.cancelled) return foot('Ready', 'Ask anything');
-    if (error) return foot('Not heard', error);
-    if (!text) return foot('Not heard', 'No speech was heard.');
+    if (error || !text) {
+      handsFree = false;
+      if (again && (!text || error === 'Nothing was heard.')) return foot('Ready', 'Nothing heard, so the microphone is off');
+      return foot('Not heard', error || 'No speech was heard.');
+    }
+    // the choice when the words arrive wins: Draw pressed while it listened draws them
+    if (mode === 'draw') {
+      handsFree = false;
+      return drawing.start(text);
+    }
+    handsFree = true;
     send(text, true);
   };
   me.finish = keep => {
     if (keep) {
       if (!me.recording) return;
-      quiet();
+      still();
       setTalk('hearing');
       foot('Listening', 'Writing down what you said');
       return invoke('finish_record', { keep: true });
     }
     me.cancelled = true;
-    quiet();
+    handsFree = false;
+    still();
     setTalk(null);
     foot('Ready', 'Ask anything');
     invoke('finish_record', { keep: false });
@@ -454,7 +480,6 @@ function listenTurn() {
   on.onmessage = p => {
     if (me !== hearing) return;
     if (p.kind === 'Recording') {
-      me.opened = true;
       if (me.cancelled) return;
       me.recording = true;
       const t0 = Date.now();
@@ -467,9 +492,12 @@ function listenTurn() {
       if (selftest === 'talking') invoke('selftest_step', { step: 'recording' });
       return;
     }
-    if (p.kind === 'Level') return card.style.setProperty('--level', p.level.toFixed(2));
+    if (p.kind === 'Level') {
+      live.level(p.level);
+      return card.style.setProperty('--level', p.level.toFixed(2));
+    }
     if (p.kind === 'Piece') {
-      quiet();
+      still();
       setTalk('hearing');
       return foot('Listening', 'Writing down what you said');
     }
@@ -478,51 +506,39 @@ function listenTurn() {
   invoke('record', { on, talk: true }).catch(e => end(null, String(e)));
 }
 micBtn.addEventListener('click', talkPress);
-keepBtn.addEventListener('click', () => keepOn(!keepTalking));
-voiceBtn.addEventListener('click', () => {
-  setVoice(!voice);
-  if (voice || !voiceTurn) return;
-  invoke('stop_speaking');
-  voiceTurn = null;
-  busy('speak', false);
-  if (card.dataset.talk === 'speaking') setTalk(null);
-});
 
-function pickMode(m) {
-  document.querySelector(`.pick[data-mode="${m}"]`)?.click();
+/* Read aloud: an answer said when asked for; pressed again, it stops */
+let reading = null;          // { btn } for the words being read
+function setAloud(btn, on) {
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(on));
+  btn.querySelector('span').textContent = on ? 'Stop reading' : 'Read aloud';
 }
-// a file dropped anywhere on the panel
-window.__TAURI__.event?.listen('tauri://drag-drop', e => {
-  const path = e.payload?.paths?.[0];
-  if (!path || card.dataset.state === 'asking' || drawing.active) return;
-  pickMode('listen');
-  hear(path);
-});
-
-/* Speak: the words typed in the box, said out loud */
-let speakingNow = null;      // the words being said
-function say(text) {
-  const me = { done: false };
-  speakingNow = me;
-  pending = waitingFile = null;
-  drawing.clear();
-  shelf.hide();
-  clearTrace();
-  asked.textContent = text;
-  answer.textContent = '';
-  show('asking');
+function quiet() {
+  invoke('stop_speaking');
+  setAloud(reading.btn, false);
+  reading = null;
+  busy('speak', false);
+  setTalk(null);
+}
+function readAloud(text, isAnswer, btn) {
+  if (reading) setAloud(reading.btn, false);
+  if (voiceTurn) { voiceTurn = null; handsFree = false; }   // the new reading takes the voice's place
+  const me = { btn };
+  reading = me;
+  setAloud(btn, true);
   busy('speak', true);
-  foot('Speaking', 'Getting the voice ready');
+  setTalk('speaking');
+  foot('Reading aloud', 'Getting the voice ready');
   const end = error => {
-    if (me.done || me !== speakingNow) return;
-    me.done = true;
-    speakingNow = null;
+    if (me !== reading) return;
+    reading = null;
+    setAloud(me.btn, false);
     busy('speak', false);
-    show('answered');
+    setTalk(null);
     if (error === 'Stopped.') foot('Stopped');
     else if (error) foot('Not said', error);
-    else foot('Said');
-    input.focus();
+    else foot('Read aloud');
     if (selftest === 'speaking') {
       invoke('selftest_step', { step: error ? `Failed ${error}` : 'Done' });
       setTimeout(() => invoke('selftest_step', { step: 'quit' }), 3000);
@@ -530,32 +546,43 @@ function say(text) {
   };
   const on = new Channel();
   on.onmessage = p => {
-    if (me !== speakingNow) return;
-    if (p.kind === 'Waiting') return foot('Speaking', p.text);
-    if (p.kind === 'Speaking') return foot('Speaking');
+    if (me !== reading) return;
+    if (p.kind === 'Level') return live.level(p.level);
+    if (p.kind === 'Waiting') return foot('Reading aloud', p.text);
+    if (p.kind === 'Speaking') return foot('Reading aloud');
     end(p.kind === 'Failed' ? p.text : null);
   };
-  invoke('say', { text, on }).catch(e => end(String(e)));
+  invoke('say', { text, answer: isAnswer, on }).catch(e => end(String(e)));
 }
+sheet.addEventListener('click', e => {
+  const btn = e.target.closest('.aloud');
+  if (!btn) return;
+  if (reading?.btn === btn) return invoke('stop_speaking');
+  if (hearing) return;
+  readAloud(btn.dataset.words, true, btn);
+});
+
+// a file dropped anywhere on the panel
+window.__TAURI__.event?.listen('tauri://drag-drop', e => {
+  const path = e.payload?.paths?.[0];
+  if (!path || card.dataset.state === 'asking' || drawing.active || hearing) return;
+  hear(path);
+});
 
 // a fresh conversation: also the way out of one grown too long for the model
-$('#record').addEventListener('click', () => {
-  if (card.dataset.state === 'asking' || drawing.active) return;
-  input.value = '';
-  record();
-});
-$('#cancel').addEventListener('click', () => hearing?.finish(false));
-
 $('#fresh').addEventListener('click', () => {
+  handsFree = false;
   // a turn still listening belongs to the conversation being put away
   if (hearing?.talk) hearing.finish(false);
   if (voiceTurn) invoke('stop_speaking');
-  setVoice(null);
+  if (reading) quiet();
   drawing.clear();
   pending = waitingFile = null;
   messages = [];
+  past.replaceChildren();
   answer.textContent = '';
   asked.textContent = '';
+  aloud.hidden = true;
   show('rest');
   foot('Ready', 'Ask anything');
   input.focus();
@@ -594,7 +621,9 @@ const first = setupFirstRun({
 shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
+  handsFree = false;
   if (hearing?.talk) return hearing.finish(false);
+  if (reading) return invoke('stop_speaking');
   if (voiceTurn) {
     // the app stops the voice with the words
     voiceTurn = null;
@@ -605,10 +634,7 @@ $('#stop').addEventListener('click', () => {
     return foot('Stopped', current?.model || '');
   }
   if (drawing.active) return drawing.stop();
-  if (speakingNow) return invoke('stop_speaking');
   if (hearing?.recording) return hearing.finish(true);
-  // before the microphone is on, Stop means never mind
-  if (hearing?.mic && !hearing.opened) { hearing.cancelled = true; return invoke('finish_record', { keep: false }); }
   if (hearing) return invoke('stop_listen');
   if (!current) return;
   current.stopped = true;
@@ -616,18 +642,30 @@ $('#stop').addEventListener('click', () => {
   finish(current, null);
 });
 
-/* closing: Esc, or a click anywhere outside the card */
+/* closing: Esc, or a click anywhere outside the card; a hidden panel never listens again */
+// put away: a turn still listening is thrown away, and nothing listens again
+const putAway = () => { handsFree = false; if (hearing?.talk) hearing.finish(false); };
+const hide = () => { putAway(); invoke('hide_panel'); };
+window.__TAURI__.event?.listen('panel-hidden', putAway);
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && hearing?.talk) return hearing.finish(false);
-  if (e.key === 'Escape' && !shelf.back()) invoke('hide_panel');
+  if (e.key === 'Escape' && !shelf.back()) hide();
   if (e.code === 'Space' && e.ctrlKey && card.dataset.view === 'ask') {
     e.preventDefault();
-    if (mode !== 'ask') pickMode('ask');
     talkPress();
   }
 });
-addEventListener('mousedown', e => { if (!card.contains(e.target)) invoke('hide_panel'); });
+addEventListener('mousedown', e => { if (!card.contains(e.target)) hide(); });
+// put away by the hotkey or `horse toggle`, if the page is told
+document.addEventListener('visibilitychange', () => { if (document.hidden) putAway(); });
 addEventListener('focus', () => input.focus());
+
+/* the live strands: listening, speaking, or thinking and writing */
+const live = setupLive($('#live'), card, reduce);
+function liveNow() {
+  const t = card.dataset.talk;
+  live.set(t === 'listening' ? 'listen' : t === 'speaking' ? 'speak' : t === 'hearing' || (current && !current.done) ? 'think' : null);
+}
 
 /* the trace: each answer leaves its own pen drawing on the sheet */
 const canvas = $('#trace');

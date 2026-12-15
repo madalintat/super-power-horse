@@ -10,7 +10,10 @@ use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 
-thread_local! { static PANEL: RefCell<Option<gtk::Window>> = const { RefCell::new(None) }; }
+thread_local! {
+    static PANEL: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
+    static PAGE: RefCell<Option<tauri::WebviewWindow>> = const { RefCell::new(None) };
+}
 
 pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     let vbox = tw.default_vbox()?;
@@ -30,6 +33,7 @@ pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     gw.set_keyboard_mode(KeyboardMode::Exclusive);
     gw.add(&vbox);
     PANEL.with(|p| *p.borrow_mut() = Some(gw));
+    PAGE.with(|p| *p.borrow_mut() = Some(tw.clone()));
     Ok(())
 }
 
@@ -41,6 +45,12 @@ pub fn set_open(open: bool) {
                 w.present();
             } else {
                 w.hide();
+                // the page cannot see a layer surface hide: it turns its microphone off on this
+                PAGE.with(|p| {
+                    if let Some(page) = p.borrow().as_ref() {
+                        let _ = tauri::Emitter::emit(page, "panel-hidden", ());
+                    }
+                });
             }
         }
     });

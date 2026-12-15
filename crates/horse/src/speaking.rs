@@ -1,5 +1,5 @@
-//! Speak in the panel: the words typed in the box, or an answer to a spoken
-//! question, said out loud.
+//! Speak in the panel: an answer read aloud, or an answer to a spoken
+//! question said out loud while it is written.
 use crate::app::Shared;
 use horse_core::{config, engines, machine, speak, talk, voices};
 use serde::Serialize;
@@ -10,20 +10,32 @@ use std::sync::{mpsc, Arc};
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind")]
 pub enum Said {
-    Waiting { text: String },
+    Waiting {
+        text: String,
+    },
     Speaking,
+    /// How loud the voice playing is right now, 0 to 1.
+    Level {
+        level: f32,
+    },
     Done,
-    Failed { text: String },
+    Failed {
+        text: String,
+    },
 }
 
-/// Says `text` out loud; one at a time.
+/// Says `text` out loud, stopping anything still being said. An `answer` is read without its
+/// formatting marks, and is already a sheet, so it makes no Speak sheet.
 #[tauri::command]
 pub fn say(
     text: String,
+    answer: Option<bool>,
     on: tauri::ipc::Channel<Said>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    say_with(text, None, on, app, true)
+    let answer = answer == Some(true);
+    let pieces = to_say(&text, answer);
+    say_with(pieces, None, on, app, (!answer).then_some(text))
 }
 
 /// A short sample of a voice and speaker, through the speakers: only ever when
@@ -38,39 +50,47 @@ pub fn hear_voice(
     let cfg = config::load_or_create()?;
     let voice = voices::chosen(&cfg.models_dir, &id, speaker.as_deref())
         .ok_or_else(|| format!("There is no voice called \"{id}\" here."))?;
-    say_with(
-        "Hello. This is how I sound when I answer you.".into(),
-        Some(voice),
-        on,
-        app,
-        false,
-    )
+    let sample = speak::sentences("Hello. This is how I sound when I answer you.");
+    say_with(sample, Some(voice), on, app, None)
 }
 
+/// Says `pieces` with `with` (the chosen voice when none), keeping `kept` as a Speak sheet.
 fn say_with(
-    text: String,
+    pieces: Vec<String>,
     with: Option<speak::Voice>,
     on: tauri::ipc::Channel<Said>,
     app: tauri::AppHandle,
-    keep: bool,
+    kept: Option<String>,
 ) -> Result<(), String> {
     use tauri::Manager;
     let stop = Arc::new(AtomicBool::new(false));
+    // the newest wins: whatever is still being said stops, as with a spoken answer
+    if let Some(old) = app
+        .state::<Shared>()
+        .speaking
+        .lock()
+        .unwrap()
+        .replace(stop.clone())
     {
-        let shared = app.state::<Shared>();
-        let mut s = shared.speaking.lock().unwrap();
-        if s.is_some() {
-            return Err("Something is already being said. Wait for it, or stop it.".into());
-        }
-        *s = Some(stop.clone());
+        old.store(true, Ordering::SeqCst);
     }
     let (tx, rx) = mpsc::channel();
-    for piece in speak::sentences(&text) {
+    for piece in pieces {
         let _ = tx.send(piece);
     }
     drop(tx);
-    voice(app, on, stop, rx, with, keep.then_some(text));
+    voice(app, on, stop, rx, with, kept);
     Ok(())
+}
+
+fn to_say(text: &str, answer: bool) -> Vec<String> {
+    if !answer {
+        return speak::sentences(text);
+    }
+    let mut spoken = talk::Spoken::default();
+    let mut pieces = spoken.push(text);
+    pieces.extend(spoken.finish());
+    pieces
 }
 
 /// An answer said out loud while it is written: whole sentences go to the
@@ -163,7 +183,17 @@ fn voice(
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
-            speak::speak_from(&tts, &voice, at, pieces, &speak::player(), &stop)
+            speak::speak_from(
+                &tts,
+                &voice,
+                at,
+                pieces,
+                &speak::player(),
+                &stop,
+                &mut |level| {
+                    let _ = on.send(Said::Level { level });
+                },
+            )
         })();
         if let (Ok(()), Some(text)) = (&said, kept) {
             let sheet = crate::sheets::finished(horse_core::sheets::Kind::Speak, &text, started);
@@ -190,5 +220,24 @@ pub fn stop_speaking(app: tauri::AppHandle) {
     use tauri::Manager;
     if let Some(s) = app.state::<Shared>().speaking.lock().unwrap().as_ref() {
         s.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_answer_is_read_without_its_marks() {
+        let said = super::to_say(
+            "**Paris** is the capital of `France`, by far.\n\n- It is big.",
+            true,
+        )
+        .join(" ");
+        assert!(!said.contains('*') && !said.contains('`'), "{said}");
+        assert!(said.contains("Paris is the capital of France"), "{said}");
+        // typed words are said as they are
+        assert_eq!(
+            super::to_say("Good morning, the kettle is on.", false),
+            ["Good morning, the kettle is on."]
+        );
     }
 }

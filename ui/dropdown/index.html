@@ -11,16 +11,22 @@
 <main class="card" data-state="rest" data-view="ask" aria-label="Super Power Horse">
   <section class="sheet" aria-live="polite">
     <canvas id="trace" aria-hidden="true"></canvas>
-    <p class="asked"></p>
-    <p class="answer"></p>
-    <figure class="drawing" hidden>
-      <canvas id="hatch" aria-hidden="true"></canvas>
-    </figure>
+    <div class="past"></div>
+    <div class="turn">
+      <p class="asked"></p>
+      <div class="answer"></div>
+      <button class="plain aloud" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Read aloud</span></button>
+      <figure class="drawing" hidden>
+        <canvas id="hatch" aria-hidden="true"></canvas>
+      </figure>
+    </div>
+    <button id="newest" class="act newest" type="button">Newest</button>
   </section>
   <form class="ask" autocomplete="off">
     <label class="hidden" for="q">Your question</label>
+    <canvas id="live" aria-hidden="true"></canvas>
     <div class="line">
-      <input id="q" type="text" placeholder="What do you want?" spellcheck="false">
+      <input id="q" type="text" placeholder="Ask anything" spellcheck="false">
       <button id="mic" class="mic" type="button" aria-pressed="false" aria-label="Talk" title="Talk (Ctrl+Space)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       </button>
@@ -28,9 +34,6 @@
     <div class="picks" role="group" aria-label="What to do with it">
       <button class="pick" type="button" aria-pressed="true" data-mode="ask">Ask</button>
       <button class="pick" type="button" aria-pressed="false" data-mode="draw">Draw</button>
-      <button class="pick" type="button" aria-pressed="false" data-mode="listen">Listen</button>
-      <button class="pick" type="button" aria-pressed="false" data-mode="speak">Speak</button>
-      <button id="keep" class="pick keep" type="button" aria-pressed="false" title="After each answer, listen again">Keep talking</button>
     </div>
   </form>
   <section class="shelf" aria-label="Models">
@@ -65,12 +68,9 @@
     <p class="status"><span class="state">Getting ready</span><span class="detail"></span></p>
     <button id="open" class="plain" type="button">Open</button>
     <button id="again" class="plain" type="button">Again</button>
-    <button id="voice" class="plain voice" type="button" aria-pressed="true" aria-label="Voice on" title="Answers in this conversation are said out loud. Press to turn the voice off."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="waves" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/><path class="mute" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
     <button id="fresh" class="plain" type="button">New</button>
     <button id="sheets" class="plain" type="button">All sheets</button>
     <button id="models" class="plain" type="button">Models</button>
-    <button id="record" class="plain" type="button">Record</button>
-    <button id="cancel" class="plain" type="button">Cancel</button>
     <button id="stop" class="stop" type="button">Stop</button>
   </footer>
 </main>

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Talks to the panel for real, two turns hands-free (Keep talking), in an invisible
+# Talks to the panel for real, two turns hands-free (it listens again by itself), in an invisible
 # headless sway: each spoken question is played into a VIRTUAL microphone (never
 # the room), heard to its end by the silence after it, written down, answered by
 # a small talk model, and said back into a STAND-IN player that keeps the sound
@@ -17,7 +17,9 @@ PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
 PIPER_VOICE=${PIPER_VOICE:-$HOME/.cache/sph-listen-tts/en_US-lessac-medium.onnx}
 REAL=$XDG_RUNTIME_DIR
 PW_PLAY=$(command -v pw-play)
-export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=horse_check_mic
+# names of its own, so a check running beside it never shares its microphone
+V=horse_check_$$
+export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=${V}_mic
 M1= M2= T=
 # cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
 cleanup() {
@@ -32,9 +34,9 @@ mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
 echo "What is the capital of France? Answer in one short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q1.wav" 2>/dev/null
 echo "And what is the capital of Italy? One short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
 
-M1=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-null-sink sink_name=horse_check sink_properties=device.description=horse-check)
-M2=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-remap-source master=horse_check.monitor source_name=horse_check_mic source_properties=device.description=horse-check-mic)
-XDG_RUNTIME_DIR=$REAL pactl list short sources | grep -q "horse_check_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
+M1=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-null-sink sink_name=$V sink_properties=device.description=horse-check)
+M2=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-remap-source master=$V.monitor source_name=${V}_mic source_properties=device.description=horse-check-mic)
+XDG_RUNTIME_DIR=$REAL pactl list short sources | grep -q "${V}_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
 
 # the stand-in player keeps each sentence and when it was given; a pw-play found on
 # PATH by the app would be the real speakers, so that one only says it was called
@@ -64,7 +66,7 @@ for kind, key in (("source-outputs", "source"), ("sink-inputs", "sink")):
             print(b, names.get(s[key], s[key]))
 EOF
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
-export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk:2"
+export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk"
 unset WAYLAND_DISPLAY DISPLAY
 # its own settings, so it never fights a real horse for the port; a small talk model
 mkdir -p "$T/config/super-power-horse"
@@ -86,7 +88,7 @@ echo "settings: $(cat "$T/config/super-power-horse/config.json" | sed "s#$T#\$T#
 export XDG_CONFIG_HOME="$T/config"
 . "$(dirname "$0")/private-data.sh"
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
-  T=$0 OUT=$2 PW_PLAY=$3
+  T=$0 OUT=$2 PW_PLAY=$3 V=$4
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
@@ -98,10 +100,14 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   played=0
   for i in $(seq 900); do
     n=$(grep -c "selftest: recording" "$T/horse.log" || true)
+    [ "$n" = 3 ] && [ ! -e "$T/listening.3" ] && date +%s.%N > "$T/listening.3"
+    grep -q "selftest: Failed Nothing was heard" "$T/horse.log" && [ ! -e "$T/quiet" ] && date +%s.%N > "$T/quiet"
     if [ "$n" -gt "$played" ] && [ "$played" -lt 2 ]; then
       played=$((played + 1)); sleep 0.5
-      "$PW_PLAY" --target horse_check -P "{ node.dont-fallback = true }" "$T/q$played.wav" &
-      sleep 0.5; wired; wait $!
+      "$PW_PLAY" --target $V -P "{ node.dont-fallback = true }" "$T/q$played.wav" &
+      sleep 0.5; wired
+      [ "$played" = 1 ] && grim "$OUT/dropdown-talk-live-listening.png"
+      wait $!
       date +%s.%N > "$T/spoke.$played"
     fi
     [ -s "$T/played.times" ] && [ ! -e "$T/shot" ] && { grim "$OUT/${CHECK_SHOT:-dropdown-talk-live}.png"; touch "$T/shot"; }
@@ -114,11 +120,16 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   echo "voice servers: $(sort -u "$T/voice-server" 2>/dev/null | wc -l), llama-tts runs: $(sort -u "$T/voice-tts" 2>/dev/null | wc -l)"
   echo "connected:"; sort -u "$T/wired" | sed "s/^/  /"
   ! grep -v "horse_check" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
-  grep -q "pw-record horse_check_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
+  grep -q "pw-record ${V}_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
   [ "$(grep -c "selftest: said Done" "$T/horse.log")" = 2 ] || { echo "FAIL: two answers were not said"; tail -5 "$T/horse.log"; exit 1; }
-  for i in $(seq 20); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
+  # after the second answer it listened a third time by itself, and nothing said ended it
+  [ -e "$T/listening.3" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
+  echo "hands-free: listened again after the second answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.3")}") s"
+
+  # the engine can take over 10 s to stop while other apps hold the card
+  for i in $(seq 30); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
-' "$T" "$BIN" "$OUT" "$PW_PLAY"
+' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V"
 
 [ ! -e "$T/REAL-PLAYER-USED" ] || { echo "FAIL: the real player was called"; exit 1; }
 [ -s "$T/played.times" ] || { echo "FAIL: nothing was said into the stand-in player"; exit 1; }
@@ -132,4 +143,4 @@ heard=$(TMPDIR="$T" "$BIN" listen "$T/answers.wav" 2>/dev/null)
 echo "the answers, heard back: $heard" | cut -c1-400
 echo "$heard" | grep -qi paris || { echo "FAIL: the first answer did not say Paris"; exit 1; }
 echo "$heard" | grep -qi rome || { echo "FAIL: the second answer did not say Rome"; exit 1; }
-echo "PASS: two spoken turns on a virtual microphone, answered aloud into a stand-in player, heard back"
+echo "PASS: two spoken turns hands-free on a virtual microphone, answered aloud into a stand-in player, heard back; the quiet third turn ended the listening"
