@@ -7,6 +7,7 @@ import { setupDrawing } from './drawing.js';
 import { setupLive } from './live.js';
 import { placeCard } from './place.js';
 import { trace, clear } from './trace.js';
+import { watchNow } from './now.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -46,32 +47,44 @@ function busy(reason, on) {
   if ((reasons.size > 0) !== working) setWorking(reasons.size > 0);
 }
 
+/* the footer: what the page is doing, unless the machine is doing something it does not
+   know about (loading, unloading, downloading, starting the voice), which comes first */
+let own = ['Getting ready', ''], line = null;
+const PAGE_KNOWS = new Set(['Listening', 'Speaking', 'Drawing']);
 function foot(state, detail = '') {
-  stateEl.textContent = state;
-  detailEl.textContent = detail;
+  own = [state, detail];
+  paint();
+}
+function paint() {
+  const machine = line && line.level !== 'rest' && !PAGE_KNOWS.has(line.state);
+  let [s, d] = machine ? [line.state, line.detail] : own;
+  if (!machine && line && s === 'Ready' && status.kind === 'Ready') d = line.detail;
+  stateEl.textContent = s;
+  detailEl.textContent = d;
+  busy('machine', machine && line.level === 'work');
 }
 
 function show(s) {
   card.dataset.state = s;
 }
 
-/* the engine's state */
-async function poll() {
-  try { status = await invoke('status'); } catch { status = { kind: 'Failed', text: 'The app is not answering.' }; }
-  if (card.dataset.state === 'asking') return setTimeout(poll, 2000);
+/* the engine's state: looked at when it changes, never polled at rest */
+async function poll(st = status) {
+  status = st;
+  if (card.dataset.state === 'asking') return setTimeout(() => poll(status), 2000);
   const was = lastKind;
   lastKind = status.kind;
   if (status.kind === 'Starting') {
     busy('start', true);
     foot('Getting ready', pending ? 'Your question goes in as soon as it is' : status.text);
-    return setTimeout(poll, 400);
+    return;
   }
   if (status.kind === 'Failed') {
     busy('start', false);
     // no model to talk to: the first-run sheet says what to do instead
     if (!(await first.check())) foot('Could not start', status.text);
     else first.failed(status.text);
-    return setTimeout(poll, 2000);
+    return;
   }
   busy('start', false);
   first.done();
@@ -142,7 +155,15 @@ async function poll() {
   } else if (card.dataset.state === 'rest' && card.dataset.view === 'ask') {
     foot('Ready', 'Ask anything');
   }
-  setTimeout(poll, 2000);
+}
+
+/* the app's live picture: the engine, the footer's line, Running now */
+function onNow(n) {
+  if (n.line) line = n.line;
+  if (n.running) shelf.now(n);
+  const was = JSON.stringify(status);
+  if (n.engine && JSON.stringify(n.engine) !== was) poll(n.engine);
+  else paint();
 }
 
 /* the conversation: a finished turn moves up the sheet, newest at the bottom */
@@ -706,4 +727,8 @@ input.focus();
 placeCard(card, invoke);
 // a page started again (a reload) must not leave a recording on that it cannot see
 invoke('finish_record', { keep: false });
-invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; }).finally(poll);
+invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; })
+  .finally(async () => {
+    try { await poll(await invoke('status')); } catch { await poll({ kind: 'Failed', text: 'The app is not answering.' }); }
+    watchNow(invoke, Channel, onNow);
+  });

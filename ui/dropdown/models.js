@@ -1,6 +1,7 @@
 // The models view: what is on this computer and on the card, live, and getting more.
 // Everything from the app or the internet goes on the page as text.
 import { setupRoles } from './roles.js';
+import { drawNow } from './now.js';
 
 const ROLE = { talk: 'Ask', 'talk-careful': 'Careful', quick: 'Quick', see: 'Pictures' };
 const FIT = { Fast: 'Fast on your card', Slower: 'Slower, from memory', TooBig: 'Too big for this computer' };
@@ -27,7 +28,16 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
 
   const tell = e => foot('Not done', String(e));
 
-  /* the roles, first in the list: which model does each job */
+  /* what is running now, and what is missing, first in the list */
+  const nowItem = el('li', 'tasks-item now-item'), running = el('ul', 'tasks running'), gaps = el('ul', 'tasks missing');
+  running.setAttribute('aria-label', 'Running now');
+  gaps.setAttribute('aria-label', 'Missing');
+  nowItem.append(el('h3', 'tasks-title', 'Running now'), running, el('h3', 'tasks-title', 'Missing'), gaps);
+  let now = null;
+  const drawRunning = () => drawNow(running, gaps, now, { invoke, Channel, tell });
+  drawRunning();
+
+  /* the roles: which model does each job */
   const tasksItem = el('li', 'tasks-item'), tasks = el('ul', 'tasks');
   tasks.id = 'roles';
   tasks.setAttribute('aria-label', 'Roles');
@@ -191,7 +201,7 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
     card.dataset.shelf = mode;
     title.textContent = mode === 'mine' ? 'Models' : 'Get more';
     more.textContent = mode === 'mine' ? 'Get more' : 'Your models';
-    if (mode === 'mine') rows.replaceChildren(tasksItem, ...mine.map(mineRow));
+    if (mode === 'mine') rows.replaceChildren(nowItem, tasksItem, ...mine.map(mineRow));
     else if (found.length) rows.replaceChildren(...found.map(foundRow));
   }
 
@@ -225,6 +235,8 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
       return true;
     },
     refresh() { if (card.dataset.view === 'models') refresh(); },
+    /* the app's live picture of what is running */
+    now(n) { now = n; drawRunning(); },
     get(repo) { mode = 'more'; card.dataset.view = 'models'; getModel(repo); },
   };
   $('#back').addEventListener('click', () => api.back());

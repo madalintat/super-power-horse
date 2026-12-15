@@ -76,11 +76,18 @@ fn url(port: u16, path: &str) -> String {
 }
 
 pub fn list(port: u16, key: &str) -> Result<Vec<Model>, String> {
-    let r = ureq::get(&url(port, "/models"))
+    parse_list(&list_text(port, key)?)
+}
+
+/// The router's `/models`, as it sends it.
+pub fn list_text(port: u16, key: &str) -> Result<String, String> {
+    ureq::get(&url(port, "/models"))
         .set("Authorization", &format!("Bearer {key}"))
+        .timeout(std::time::Duration::from_secs(5))
         .call()
-        .map_err(|e| e.to_string())?;
-    parse_list(&r.into_string().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())
 }
 
 fn post(port: u16, key: &str, path: &str, id: &str) -> Result<(), String> {
@@ -106,7 +113,17 @@ pub fn load(port: u16, key: &str, id: &str) -> Result<(), String> {
 }
 
 pub fn unload(port: u16, key: &str, id: &str) -> Result<(), String> {
-    post(port, key, "/models/unload", id)
+    crate::status::board().unloading(id);
+    let r = post(port, key, "/models/unload", id);
+    if r.is_err() {
+        // nothing is leaving: the board must not say it is
+        crate::status::board().report(|f| {
+            if let Some(m) = f.models.get_mut(id) {
+                m.unloading = false;
+            }
+        });
+    }
+    r
 }
 
 pub struct Watching {
@@ -122,6 +139,15 @@ impl Watching {
 
 /// Reports every change of every model's state until stopped or the engine goes.
 pub fn watch(port: u16, key: &str, mut on: impl FnMut(String, State) + Send + 'static) -> Watching {
+    watch_lines(port, key, move |line| {
+        if let Some((id, st)) = parse_event(line) {
+            on(id, st);
+        }
+    })
+}
+
+/// Every line of the router's `/models/sse` until stopped or the engine goes.
+pub fn watch_lines(port: u16, key: &str, mut on: impl FnMut(&str) + Send + 'static) -> Watching {
     use std::io::BufRead;
     use std::sync::atomic::{AtomicBool, Ordering};
     let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -136,9 +162,7 @@ pub fn watch(port: u16, key: &str, mut on: impl FnMut(String, State) + Send + 's
             if flag.load(Ordering::SeqCst) {
                 return;
             }
-            if let Some((id, st)) = parse_event(&line) {
-                on(id, st);
-            }
+            on(&line);
         }
     });
     Watching { stop }

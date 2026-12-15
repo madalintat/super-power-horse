@@ -3,6 +3,7 @@ mod app;
 mod cmd;
 mod connect;
 mod listening;
+mod now;
 mod panel;
 mod pictures;
 mod sheets;

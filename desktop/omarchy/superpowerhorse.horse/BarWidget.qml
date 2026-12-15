@@ -19,6 +19,8 @@ BarWidget {
 
   // work, rest or off: written by the app to $XDG_RUNTIME_DIR/super-power-horse.state
   property string horseState: "off"
+  // what the machine is doing, in one line: written by the app to $XDG_RUNTIME_DIR/super-power-horse.line
+  property string horseLine: ""
   property int frame: 0
   readonly property bool working: horseState === "work"
   readonly property real horseHeight: Math.round((root.bar && root.bar.barSize ? root.bar.barSize : Style.bar.sizeHorizontal) * 0.66)
@@ -44,6 +46,15 @@ BarWidget {
     onLoadFailed: root.horseState = "off"
   }
 
+  FileView {
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/super-power-horse.line"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.horseLine = text().trim()
+    onLoadFailed: root.horseLine = ""
+  }
+
   // constant motion, so linear; off when animations are turned off
   Timer {
     running: root.working && Style.duration(85) > 0
@@ -60,7 +71,9 @@ BarWidget {
     hasVisualContent: true
     fixedWidth: Math.round(419 * root.scaleBy) + Style.space(12)
     dimmed: root.horseState === "off"
-    tooltipText: strings.t("tooltip." + root.horseState)
+    tooltipText: root.horseState !== "off" && root.horseLine !== ""
+      ? root.horseLine + "\n" + strings.t("tooltip.hint")
+      : strings.t("tooltip." + root.horseState)
     onPressed: function(mouseButton) {
       var horse = "\"$(command -v horse || echo $HOME/.local/bin/horse)\""
       if (mouseButton === Qt.LeftButton) root.bar.run(horse + " toggle")

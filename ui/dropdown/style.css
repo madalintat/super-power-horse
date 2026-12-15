@@ -193,3 +193,10 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .first[data-getting="yes"] .bar { display: block; }
 .licences { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.45; color: var(--color-ink-3); }
 .licences li + li { margin-top: var(--s1); }
+/* running now and missing: what the machine is doing, with its one button */
+.run .bar { display: block; }
+.run:is([data-state="Loading"], [data-state="Waking"], [data-state="Downloading"], [data-state="Drawing"], [data-state="Starting"], [data-state="Unloading"]) .live { color: var(--color-pen); }
+.run:is([data-state="Failed"], [data-state="Stalled"]) .live { color: var(--color-ink); font-weight: 500; }
+.run.quiet { font-size: 14px; color: var(--color-ink-3); }
+.run .acts, .gap .acts { margin-top: var(--s2); }
+.tasks-title[hidden], .tasks[hidden] { display: none; }

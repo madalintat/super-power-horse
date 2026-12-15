@@ -74,6 +74,7 @@ async function open(over = {}) {
       if (cmd === 'delete_sheet') { sheets = sheets.filter(x => x.id !== args.id); return null; }
       if (cmd === 'this_computer') return s.computer;
       if (cmd === 'models') return s.models;
+      if (cmd === 'watch_now') { window.__now = args.on; return null; }
       return null;
     } } };
   }, { sheets: SHEETS, computer: COMPUTER, models: MODELS, png: PNG, roles: ROLES, ...over });
@@ -237,4 +238,44 @@ test('This computer has the same roles: change one, hear a voice', async () => {
   await page.evaluate(() => window.__hear.onmessage({ kind: 'Speaking' }));
   await page.waitForSelector('.said:text("Speaking a short sample")');
   await page.screenshot({ path: `${SHOTS}/app-computer-roles.png`, fullPage: true });
+});
+
+/* This computer: what is running now, what is missing, and the memory used and free */
+const NOW = {
+  engine: { kind: 'Ready' },
+  line: { state: 'Loading', detail: 'minicpm5 · 42%', level: 'work', text: 'Loading minicpm5 · 42%' },
+  running: [
+    { kind: 'model', id: 'MiniCPM5-15B-A2.5B-Q4_K_M', name: 'MiniCPM5-15B-A2.5B-Q4_K_M, answers what you type', state: 'Loading', progress: 0.42, text: 'Loading, 42%', gpu: 0, ram: 0, act: { label: 'Unload', cmd: 'unload', id: 'MiniCPM5-15B-A2.5B-Q4_K_M' } },
+    { kind: 'model', id: 'cohere-transcribe', name: 'cohere-transcribe, writes down speech', state: 'Ready', progress: null, text: 'Ready, 620 MB in memory', gpu: 0, ram: 620 * 2 ** 20, act: { label: 'Unload', cmd: 'unload', id: 'cohere-transcribe' } },
+  ],
+  missing: [{ job: 'Draws pictures', text: 'No drawing model.', fix: { label: 'Get FLUX 3 Klein, 5.9 GB', cmd: 'get_model', id: 'flux3-image-klein' } }],
+  memory: { ram_used: 12.4 * 2 ** 30, ram_total: 31 * 2 ** 30, gpu_used: 1.2 * 2 ** 30, gpu_total: 4 * 2 ** 30 },
+};
+
+test('This computer shows Running now, Missing, and the memory used and free, live', async () => {
+  const page = await open();
+  await page.click('#computer');
+  await page.waitForFunction(() => window.__now);
+  await page.evaluate(n => window.__now.onmessage(n), NOW);
+  await page.waitForSelector('#running-app .run[data-state="Loading"]');
+  assert.deepEqual(await page.locator('#running-app .run .name').allInnerTexts(), NOW.running.map(t => t.name));
+  assert.equal(await page.locator('#running-app .run').nth(1).locator('.meta').innerText(), 'Ready, 620 MB in memory');
+  assert.equal(await page.locator('#missing-app .gap .name').innerText(), 'Draws pictures');
+  const mem = await page.locator('.mem').innerText();
+  assert.match(mem, /1\.2\s*of 4 GB used/);
+  assert.match(mem, /2\.8 GB free/);
+  assert.match(mem, /12\s*of 31 GB used/);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: `${SHOTS}/app-running-now.png` });
+  await page.locator('#running-app .run').first().locator('button.act').click();
+  assert.deepEqual((await calls(page, 'unload')).map(c => c[1]), [{ id: 'MiniCPM5-15B-A2.5B-Q4_K_M' }]);
+  await page.locator('#missing-app button.act').click();
+  assert.equal((await calls(page, 'get_model'))[0][1].id, 'flux3-image-klein');
+  // a change comes in: it is shown with nothing asked
+  const n = (await page.evaluate(() => window.__calls.length));
+  await page.evaluate(n => window.__now.onmessage({ ...n, running: [], missing: [], memory: { ...n.memory, gpu_used: null, gpu_total: null } }), NOW);
+  await page.waitForSelector('#running-app .run.quiet');
+  assert.ok(await page.locator('#missing-h').isHidden());
+  assert.doesNotMatch(await page.locator('.mem').innerText(), /graphics card/i);
+  assert.equal(await page.evaluate(() => window.__calls.length), n);
 });

@@ -37,7 +37,12 @@ pub fn install(tw: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The panel is open, for threads that cannot touch GTK.
+pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn set_open(open: bool) {
+    OPEN.store(open, std::sync::atomic::Ordering::SeqCst);
+    horse_core::status::board().poke();
     PANEL.with(|p| {
         if let Some(w) = p.borrow().as_ref() {
             if open {

@@ -3,7 +3,6 @@
 use crate::{panel, start};
 use horse_core::ask::{self, Asking, Piece};
 use horse_core::{config, engines};
-use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,14 +12,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", content = "text")]
-pub enum Status {
-    /// Getting the engine ready; the text says what is happening.
-    Starting(String),
-    Ready,
-    Failed(String),
-}
+pub use horse_core::status::Engine as Status;
 
 #[derive(Default)]
 struct Link {
@@ -79,6 +71,11 @@ const GALLOP: [&[u8]; 9] = [
 
 pub(crate) fn set_status(app: &AppHandle, s: Status) {
     *app.state::<Shared>().status.lock().unwrap() = s;
+    horse_core::status::board().poke();
+}
+
+pub(crate) fn engine_status(app: &AppHandle) -> Status {
+    app.state::<Shared>().status.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -255,7 +252,16 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
         shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
+        let mut fetching: Option<horse_core::status::Downloading> = None;
         let mut progress = move |got: u64, total: u64| {
+            fetching
+                .get_or_insert_with(|| {
+                    horse_core::status::Downloading::start("engine", "Downloading the engine", None)
+                })
+                .progress(got, total);
+            if got >= total {
+                fetching = None;
+            }
             set_status(
                 &a2,
                 Status::Starting(format!(
@@ -290,6 +296,11 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
                     &mut note,
                 )?;
                 shared.shelf.set(routes.clone(), &machine, models, &cfg);
+                let pid = engine.pid();
+                horse_core::status::board().report(|f| {
+                    f.engine_pid = Some(pid);
+                    f.models.clear(); // a new engine: nothing is loaded in it yet
+                });
                 Ok(engine)
             },
             |e| e.check(),
@@ -334,9 +345,20 @@ fn say_state(state: &str) {
 fn tray_thread(app: AppHandle) {
     std::thread::spawn(move || {
         let (mut frame, mut was_working, mut said) = (0usize, false, None);
+        let mut doing = (0, false, false);
         loop {
             std::thread::sleep(Duration::from_millis(85));
             let st = app.state::<Shared>();
+            // the microphone and the voice change in the talk flow: the board looks again
+            let now = (
+                st.busy.load(Ordering::SeqCst),
+                st.recorder.lock().unwrap().is_some(),
+                st.speaking.lock().unwrap().is_some(),
+            );
+            if now != doing {
+                doing = now;
+                horse_core::status::board().poke();
+            }
             let working = st.busy.load(Ordering::SeqCst) > 0
                 || matches!(*st.status.lock().unwrap(), Status::Starting(_));
             if said != Some(working) {
@@ -461,6 +483,9 @@ fn run_with(open: bool, sheets: bool) {
             crate::shelf::plan,
             crate::shelf::download,
             crate::shelf::stop_download,
+            crate::shelf::get_model,
+            crate::shelf::get_draw_engine,
+            crate::now::watch_now,
             crate::shelf::first_run,
             crate::shelf::use_folder,
             crate::shelf::get_pack,
@@ -532,6 +557,7 @@ fn run_with(open: bool, sheets: bool) {
             }
             let handle2 = handle.clone();
             engine_thread(handle.clone(), quit_rx, done_tx);
+            crate::now::start(handle.clone());
             tray_thread(handle);
             if open {
                 panel::set_open(true);

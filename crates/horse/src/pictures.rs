@@ -3,7 +3,7 @@
 //! with nothing to draw.
 use crate::app::Shared;
 use base64::Engine as _;
-use horse_core::{config, draw, engines, machine};
+use horse_core::{config, draw, engines, machine, status};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,14 +74,23 @@ pub fn thread(free_card: impl Fn() + Send + 'static) -> mpsc::Sender<Msg> {
                             },
                             Err(text) => Piece::Failed { text },
                         };
+                    drawer(server.as_ref().map(|_| status::Drawer::Idle));
                     (r.on)(piece);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => server = None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    server = None;
+                    drawer(None);
+                }
                 _ => return,
             }
         }
     });
     tx
+}
+
+/// The drawing engine's state, on the board.
+fn drawer(d: Option<status::Drawer>) {
+    status::board().report(|f| f.drawer = d);
 }
 
 fn draw_one(
@@ -102,9 +111,20 @@ fn draw_one(
             cfg.models_dir.join("image").display()
         ))?;
         let m = machine::detect();
+        drawer(Some(status::Drawer::Starting));
+        let mut fetching: Option<status::Downloading> = None;
         let bin = engines::ensure_sd(
             &m,
             &mut |got, total| {
+                fetching
+                    .get_or_insert_with(|| {
+                        status::Downloading::start(
+                            "draw-engine",
+                            "Downloading the drawing engine",
+                            Some("stop_draw"),
+                        )
+                    })
+                    .progress(got, total);
                 on(waiting(&format!(
                     "Downloading the drawing engine, {} of {} MB",
                     got >> 20,
@@ -112,7 +132,13 @@ fn draw_one(
                 )))
             },
             stop,
-        )?;
+        )
+        .inspect_err(|e| {
+            if let Some(f) = fetching.take() {
+                f.fail(e);
+            }
+        })?;
+        drop(fetching);
         on(waiting("Starting the drawing engine"));
         let dir = engines::data_root().join("run");
         let mut s = draw::Server::start(&bin, &set, &dir)?;
@@ -134,11 +160,14 @@ fn draw_one(
             done,
             total,
             preview,
-        } => on(Piece::Step {
-            done,
-            total,
-            preview,
-        }),
+        } => {
+            drawer(Some(status::Drawer::Drawing { done, total }));
+            on(Piece::Step {
+                done,
+                total,
+                preview,
+            })
+        }
         _ => {}
     };
     let every = Duration::from_millis(400);

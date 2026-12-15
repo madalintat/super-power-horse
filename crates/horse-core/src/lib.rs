@@ -17,5 +17,6 @@ pub mod router;
 pub mod scanner;
 pub mod sheets;
 pub mod speak;
+pub mod status;
 pub mod talk;
 pub mod voices;

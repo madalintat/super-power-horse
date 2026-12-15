@@ -3,7 +3,7 @@
 use crate::app::{Msg, Shared};
 use horse_core::gateway::Routes;
 use horse_core::{
-    catalog, config, hub, live, machine, models, models::LocalModel, roles, scanner, voices,
+    catalog, config, hub, live, machine, models, models::LocalModel, roles, scanner, status, voices,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -46,6 +46,35 @@ impl Shelf {
     pub fn resolve(&self, role: &str) -> Result<String, String> {
         self.routes().read().unwrap().resolve(Some(role))
     }
+    /// Counts engine starts: a new count is a new engine.
+    pub(crate) fn starts(&self) -> usize {
+        self.starts.load(Ordering::SeqCst)
+    }
+
+    /// What this computer has for each job, for what is missing.
+    pub(crate) fn have(&self, m: &machine::Machine) -> status::Have {
+        let (port, key) = self.engine();
+        let on_card = live::list(port, &key).unwrap_or_default();
+        let local = self.local.lock().unwrap().clone();
+        let can = |role: &str| {
+            local
+                .iter()
+                .any(|x| roles::fits(role, &can_of(x, &on_card)))
+        };
+        let dir = self.room.lock().unwrap().2.clone();
+        status::Have {
+            talk: self.resolve("talk").is_ok(),
+            see: can("see"),
+            listen: can("listen"),
+            voice: !voices::find(&dir).is_empty(),
+            draw_model: horse_core::draw::DrawSet::find(&dir).is_some(),
+            draw_engine: horse_core::engines::sd_ready(m),
+            card: m.cards.iter().any(|c| {
+                matches!(c.vendor, machine::Vendor::Nvidia | machine::Vendor::Amd) && c.vram > 0
+            }),
+        }
+    }
+
     pub(crate) fn engine(&self) -> (u16, String) {
         let r = self.routes();
         let r = r.read().unwrap();
@@ -408,7 +437,8 @@ pub enum Fetch {
 /// folder, then restarts the engine with it. One download at a time.
 #[tauri::command]
 pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
-    fetch_then_restart(app, on, move |vram, ram, dir, progress, stop| {
+    let name = format!("Downloading {}", repo.rsplit('/').next().unwrap_or(&repo));
+    fetch_then_restart(app, on, name, move |vram, ram, dir, progress, stop| {
         hub::plan(&repo, vram, ram).and_then(|p| hub::download(&p, dir, progress, stop).map(|_| ()))
     })
 }
@@ -418,35 +448,35 @@ pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), 
 fn fetch_then_restart(
     app: AppHandle,
     on: Channel<Fetch>,
+    name: String,
     job: impl FnOnce(u64, u64, &Path, &mut dyn FnMut(u64, u64), &AtomicBool) -> Result<(), String>
         + Send
         + 'static,
 ) -> Result<(), String> {
     let state = app.state::<Shared>();
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let mut d = state.shelf.downloading.lock().unwrap();
-        if d.is_some() {
-            return Err("Another model is downloading. Wait for it, or stop it.".into());
-        }
-        *d = Some(stop.clone());
-    }
+    let stop = claim(&state)?;
     let (vram, ram, dir) = state.shelf.room.lock().unwrap().clone();
     let app2 = app.clone();
     std::thread::spawn(move || {
         let shared = app2.state::<Shared>();
         shared.busy.fetch_add(1, Ordering::SeqCst);
+        let board = status::Downloading::start("models", &name, Some("stop_download"));
         let result = job(
             vram,
             ram,
             &dir,
             &mut |done, total| {
+                board.progress(done, total);
                 let _ = on.send(Fetch::Progress { done, total });
             },
             &stop,
         );
         shared.busy.fetch_sub(1, Ordering::SeqCst);
         *shared.shelf.downloading.lock().unwrap() = None;
+        match &result {
+            Ok(_) => drop(board),
+            Err(text) => board.fail(text),
+        }
         match result {
             Ok(_) => {
                 let _ = on.send(Fetch::Done);
@@ -457,6 +487,57 @@ fn fetch_then_restart(
             Err(text) => {
                 let _ = on.send(Fetch::Failed { text });
             }
+        }
+    });
+    Ok(())
+}
+
+/// Takes the one download slot; Stop sets the flag it returns.
+fn claim(state: &Shared) -> Result<Arc<AtomicBool>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut d = state.shelf.downloading.lock().unwrap();
+    if d.is_some() {
+        return Err("Another download is running. Wait for it, or stop it.".into());
+    }
+    *d = Some(stop.clone());
+    Ok(stop)
+}
+
+/// Gets one model from the catalog (what a missing job needs), then restarts the engine with it.
+#[tauri::command]
+pub fn get_model(id: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
+    let entry = catalog::catalog()
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| format!("There is no model called \"{id}\" in the catalog."))?;
+    let name = format!("Downloading {}", entry.name);
+    fetch_then_restart(app, on, name, move |_, _, dir, progress, stop| {
+        catalog::download(&[entry], dir, progress, stop)
+    })
+}
+
+/// Fetches the drawing engine now, rather than with the first picture. Stop stops it.
+#[tauri::command]
+pub fn get_draw_engine(app: AppHandle) -> Result<(), String> {
+    let stop = claim(&app.state::<Shared>())?;
+    std::thread::spawn(move || {
+        let shared = app.state::<Shared>();
+        shared.busy.fetch_add(1, Ordering::SeqCst);
+        let board = status::Downloading::start(
+            "draw-engine",
+            "Downloading the drawing engine",
+            Some("stop_download"),
+        );
+        let r = horse_core::engines::ensure_sd(
+            &machine::detect(),
+            &mut |d, t| board.progress(d, t),
+            &stop,
+        );
+        shared.busy.fetch_sub(1, Ordering::SeqCst);
+        *shared.shelf.downloading.lock().unwrap() = None;
+        match r {
+            Ok(_) => drop(board),
+            Err(e) => board.fail(&e),
         }
     });
     Ok(())
@@ -557,12 +638,12 @@ pub fn use_folder(path: String, state: State<'_, Shared>) -> Result<(), String> 
 #[tauri::command]
 pub fn get_pack(which: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
     let class = machine::detect().class;
-    let entries = match which.as_str() {
-        "starter" => catalog::starter(class),
-        "talk" => catalog::just_talk(class),
+    let (entries, name) = match which.as_str() {
+        "starter" => (catalog::starter(class), "Downloading the starter pack"),
+        "talk" => (catalog::just_talk(class), "Downloading a quick model"),
         _ => return Err(format!("There is no pack called \"{which}\".")),
     };
-    fetch_then_restart(app, on, move |_, _, dir, progress, stop| {
+    fetch_then_restart(app, on, name.into(), move |_, _, dir, progress, stop| {
         catalog::download(&entries, dir, progress, stop)
     })
 }

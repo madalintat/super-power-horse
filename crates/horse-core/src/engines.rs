@@ -276,6 +276,22 @@ pub fn ensure_llama_in(
     )
 }
 
+fn sd_dir(m: &Machine) -> PathBuf {
+    let kind = if sd_asset(variant_for(m)).ends_with("-vulkan.zip") {
+        "vulkan"
+    } else {
+        "cpu"
+    };
+    data_root()
+        .join("engines")
+        .join(format!("{SD_BUILD}-{kind}"))
+}
+
+/// The drawing engine is downloaded already.
+pub fn sd_ready(m: &Machine) -> bool {
+    find_file(&sd_dir(m), "sd-server").is_some()
+}
+
 /// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
 /// Stopped by `stop`, its download carries on next time.
 pub fn ensure_sd(
@@ -284,16 +300,8 @@ pub fn ensure_sd(
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let asset = sd_asset(variant_for(m));
-    let kind = if asset.ends_with("-vulkan.zip") {
-        "vulkan"
-    } else {
-        "cpu"
-    };
-    let dir = data_root()
-        .join("engines")
-        .join(format!("{SD_BUILD}-{kind}"));
     ensure_release(
-        &dir,
+        &sd_dir(m),
         "leejet/stable-diffusion.cpp",
         SD_BUILD,
         &[asset],
