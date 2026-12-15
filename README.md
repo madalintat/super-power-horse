@@ -46,6 +46,10 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
+**What it is doing, always.** The footer says what the machine is doing right now, in plain words: "Loading minicpm5 · 42%", "Unloading qwen3.6", "Voice starting", "Downloading drawing engine 310/650 MB · 2 min", or "Ready" with what is in memory. At the top of Models, **Running now** lists every model in memory with what it holds on the graphics card and in memory (as the engine reports it), the voice, the drawing engine, every download with its speed and time left (or that it stalled), the microphone and the voice speaking, each with Unload or Stop where that makes sense; under it, **Missing** names each job with nothing to do it and the one button that gets it. The full app shows the same on This computer, with the memory used and free, and says the line under its name on every screen; the Omarchy bar's tooltip says it too. It all comes from the engine's own stream of model states as they change: nothing is polled while nothing happens.
+
+<img src="docs/design/screens/states-live-ready.png" width="560" alt="Running now for real, after a question: the model that answered, ready, with 2.5 GB on the graphics card and 6.6 GB in memory, and its Unload button">
+
 **Roles.** At the top of Models (and on This computer in the full app) every job is listed in plain words with the model doing it: answers to what you type, answers when you talk, quick and careful answers, reading pictures, writing down speech, reading aloud, and hearing and answering aloud when a model that can do both is here (other apps use that one through the address; Talk does not yet). **Change** lists every model on disk that can do the job, with its size and how it fits, and the choice counts at once and is remembered. What a model can do is read from the engine and from its files, so a voice is never offered to answer questions and a picture model never to read aloud. For reading aloud, each voice lists its speakers (Kokoro's 54, Pocket TTS's 27, ZONOS3's 27), **Hear it** plays a short sample, and voices you tried elsewhere on the computer are offered with their size, copied into `~/models/voices` with one press (the originals stay, nothing is replaced).
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
@@ -232,11 +236,12 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 254 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 104 tests in a real browser
+cargo test --workspace                          # 275 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 114 tests in a real browser
 (cd ui/test && SHOTS_TO_DOCS=1 npm test)        # the same, refreshing the screenshots in docs/design/screens (else they go to ui/test/shots)
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
+tools/check-states.sh target/debug/horse /tmp/shots      # the footer, Running now and the bar line from Loading to Ready to unloaded, for real
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
 tools/check-models.sh target/debug/horse /tmp/shots get:<repo> <id>  # a real download, then the restart
 tools/check-draw.sh target/debug/horse /tmp/shots "a lighthouse at dusk"  # a real picture, step by step
