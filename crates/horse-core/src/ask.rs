@@ -93,6 +93,44 @@ fn emit<F: FnMut(Piece)>(on: &Mutex<Option<F>>, p: Piece) {
     }
 }
 
+/// What a spoken conversation is told first.
+pub const SPOKEN: &str = "This is a spoken conversation: the person talks to you out loud and \
+your answer is read aloud by a voice. Answer the way a person talks, in one to three short \
+sentences unless they ask for more. Write only the words to be said: no emoji, no markdown, \
+no lists, headings, tables, links or code. A picture you drew earlier is part of this \
+conversation; when one comes with a question, you can see it.";
+
+/// A chat request: `messages` as (role, text) pairs, after `system` when given,
+/// with `picture` (PNG) beside the last question.
+pub fn body(
+    model: &str,
+    messages: Vec<(String, String)>,
+    system: Option<&str>,
+    picture: Option<&[u8]>,
+) -> serde_json::Value {
+    use base64::Engine as _;
+    use serde_json::json;
+    let last = messages.len().saturating_sub(1);
+    let system = system.map(|s| json!({"role": "system", "content": s}));
+    let msgs: Vec<serde_json::Value> = system
+        .into_iter()
+        .chain(messages.into_iter().enumerate().map(|(i, (role, text))| {
+            let content = match picture {
+                Some(png) if i == last => {
+                    let png = base64::engine::general_purpose::STANDARD.encode(png);
+                    json!([
+                        {"type": "text", "text": text},
+                        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}
+                    ])
+                }
+                _ => json!(text),
+            };
+            json!({"role": role, "content": content})
+        }))
+        .collect();
+    json!({"model": model, "stream": true, "messages": msgs})
+}
+
 /// Sends the conversation (role, text pairs) to the gateway and streams the
 /// answer to `on`, which always gets exactly one `Done` or `Failed` last.
 pub fn ask(
@@ -100,6 +138,16 @@ pub fn ask(
     key: &str,
     model: &str,
     messages: Vec<(String, String)>,
+    on: impl FnMut(Piece) + Send + 'static,
+) -> Asking {
+    send(port, key, body(model, messages, None, None), on)
+}
+
+/// Sends a chat request made by [`body`], the answer streamed to `on` as with [`ask`].
+pub fn send(
+    port: u16,
+    key: &str,
+    body: serde_json::Value,
     on: impl FnMut(Piece) + Send + 'static,
 ) -> Asking {
     let stop = Arc::new(AtomicBool::new(false));
@@ -112,11 +160,6 @@ pub fn ask(
     let on = move |p| emit(&sink, p);
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
     let auth = format!("Bearer {key}");
-    let msgs: Vec<serde_json::Value> = messages
-        .into_iter()
-        .map(|(role, content)| serde_json::json!({"role": role, "content": content}))
-        .collect();
-    let body = serde_json::json!({"model": model, "stream": true, "messages": msgs});
     std::thread::spawn(move || {
         let res = ureq::post(&url).set("Authorization", &auth).send_json(body);
         let resp = match res {
@@ -295,6 +338,52 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_millis(50)), Ok(Piece::Done));
         std::thread::sleep(Duration::from_millis(1200));
         assert!(rx.try_recv().is_err(), "nothing may follow Done");
+    }
+
+    #[test]
+    fn a_spoken_conversation_starts_with_its_own_instructions() {
+        let asked = vec![
+            ("user".to_string(), "Hi".to_string()),
+            ("assistant".to_string(), "Hello.".to_string()),
+            ("user".to_string(), "And?".to_string()),
+        ];
+        let b = body("talk-spoken", asked.clone(), Some(SPOKEN), None);
+        assert_eq!(b["model"], "talk-spoken");
+        assert_eq!(b["stream"], true);
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[0]["role"], "system");
+        assert_eq!(m[0]["content"], SPOKEN);
+        assert_eq!(m[3], serde_json::json!({"role": "user", "content": "And?"}));
+        for said in ["spoken", "emoji", "markdown", "picture", "sentences"] {
+            assert!(SPOKEN.contains(said), "{said}");
+        }
+        // typed: the conversation as it is, nothing added
+        let b = body("talk", asked, None, None);
+        assert_eq!(b["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(b["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn a_question_about_the_picture_carries_it_as_an_image_part() {
+        let asked = vec![
+            ("user".to_string(), "Draw me a horse.".to_string()),
+            ("assistant".to_string(), "I drew it.".to_string()),
+            ("user".to_string(), "What is in it?".to_string()),
+        ];
+        let b = body("see", asked, None, Some(b"\x89PNG"));
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m[1]["content"], "I drew it.", "earlier turns stay text");
+        let parts = m[2]["content"].as_array().unwrap();
+        assert_eq!(
+            parts[0],
+            serde_json::json!({"type": "text", "text": "What is in it?"})
+        );
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw=="
+        );
     }
 
     #[test]

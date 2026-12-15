@@ -7,7 +7,7 @@ const STROKES = [[0.2, 0.8], [0.45, 0.55], [0.7, 0.3]];   // where each of up to
 // the same small waver for a cell on every frame, so the hatching never shimmers
 const waver = (c, r, k) => (Math.sin(c * 12.9898 + r * 78.233 + k * 37.719) * 43758.5453 % 1) * 0.9;
 
-export function setupDrawing({ invoke, Channel, busy, foot, show, before = () => {}, onPiece = () => {} }) {
+export function setupDrawing({ invoke, Channel, busy, foot, show, before = () => {}, onPiece = () => {}, after = () => {}, extra = () => ({}) }) {
   const $ = s => document.querySelector(s);
   const card = $('.card'), figure = $('.drawing'), hatch = $('#hatch');
   const img = figure.appendChild(document.createElement('img'));   // the finished picture
@@ -73,12 +73,15 @@ export function setupDrawing({ invoke, Channel, busy, foot, show, before = () =>
     });
   }
 
-  function start(prompt) {
+  // `asked`: the words as typed or said, kept on the card and in the conversation;
+  // `did`: what was made of them ("Drawing: a horse"), when the guess changed them
+  function start(prompt, asked = prompt, did = '') {
     before();
     const on = new Channel();
-    const job = { prompt, done: false, path: null, frame: 0 };
+    const job = { prompt, asked, done: false, path: null, frame: 0 };
     me = job;
-    $('.asked').textContent = prompt;
+    $('.asked').textContent = asked;
+    $('.turn .by').textContent = did;
     $('.answer').textContent = '';
     img.hidden = true; img.removeAttribute('src');
     figure.hidden = false;
@@ -102,7 +105,7 @@ export function setupDrawing({ invoke, Channel, busy, foot, show, before = () =>
       }
       end(job, piece);
     };
-    invoke('draw', { prompt, on }).catch(e => end(job, { kind: 'Failed', text: String(e) }));
+    invoke('draw', { prompt, asked, on, ...extra() }).catch(e => end(job, { kind: 'Failed', text: String(e) }));
   }
 
   function end(job, piece) {
@@ -117,15 +120,19 @@ export function setupDrawing({ invoke, Channel, busy, foot, show, before = () =>
       img.hidden = false;
       hatch.hidden = true;
       card.dataset.drawn = 'yes';
+      const by = $('.turn .by');
+      by.textContent = by.textContent.replace(/^Drawing:/, 'Drew:');
       foot('Drawn', 'Saved in Pictures');
     } else {
       card.dataset.drawn = 'no';
+      $('.answer').textContent = piece.text;
       foot('Not drawn', piece.text);
     }
+    after(job, piece);
   }
 
   $('#open').addEventListener('click', () => me?.path && invoke('open_picture', { path: me.path }).catch(e => foot('Not opened', String(e))));
-  $('#again').addEventListener('click', () => me && start(me.prompt));
+  $('#again').addEventListener('click', () => me && start(me.prompt, me.asked));
 
   return {
     start,

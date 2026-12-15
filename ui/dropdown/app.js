@@ -8,18 +8,28 @@ import { setupLive } from './live.js';
 import { placeCard } from './place.js';
 import { trace, clear } from './trace.js';
 import { watchNow } from './now.js';
+import { guess, aboutPicture } from './guess.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
 const card = $('.card'), input = $('#q'), asked = $('.asked'), answer = $('.answer');
 const sheet = $('.sheet'), past = $('.past'), turn = $('.turn'), aloud = $('.turn .aloud');
+const by = $('.turn .by'), laterEl = $('.turn .later'), guessBtn = $('#guess');
 const horse = $('svg.horse'), stateEl = $('.state'), detailEl = $('.detail');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let status = { kind: 'Starting', text: '' };
 let lastKind = null;
 let pending = null;          // a question asked before the engine was ready
-let messages = [];           // the conversation, as [role, text]
+let messages = [];           // the conversation, as [role, text], with `true` third on a picture drawn
+let later = [];              // questions asked while a picture is drawn, as [question, spoken]
+let misses = 0;              // turns in a row not caught
+// a picture in the conversation, as the models read it; the picture itself goes with a question about it
+const DREW = 'I drew the picture you asked for. It is on the sheet.';
+const LATER = "I'll answer when the picture is done";
+// how sure the speech model must be of a turn heard right after the answer
+// shortcut: one fixed line from Silero's averages (clean speech 0.9 and up); measure rooms if it bites
+const UNSURE = 0.7;
 let current = null;          // { stopped } for the answer being written
 let selftest = null;         // set only by the end-to-end check (HORSE_SELFTEST=ask:<question>)
 const MAX_TURNS = 10;
@@ -206,6 +216,7 @@ function archive() {
   old.querySelector('.asked').className = 'q';
   old.querySelector('.answer').className = 'a';
   old.querySelector('#hatch')?.remove();
+  old.querySelector('.later')?.remove();
   const fig = old.querySelector('figure'), img = fig.querySelector('img');
   if (fig.hidden || !img || img.hidden) fig.remove(); else { fig.className = 'picture'; fig.dataset.path = drawing.path || ''; }
   // an answer still being read takes its Stop reading up with it; the new answer starts unread
@@ -215,9 +226,29 @@ function archive() {
   lighten();
   asked.textContent = '';
   answer.textContent = '';
+  by.textContent = '';
   aloud.hidden = true;
   drawing.clear();
   stick = true;
+}
+
+/* a question asked while a picture is drawn: never dropped, answered when the picture is done */
+function wait(q, spoken) {
+  later.push([q, spoken]);
+  showLater();
+  foot('Drawing', LATER);
+  if (selftest === 'talking') invoke('selftest_step', { step: `waiting ${q}` });
+}
+function showLater() {
+  laterEl.textContent = later.map(l => l[0]).join('\n');
+  laterEl.hidden = !later.length;
+}
+function nextLater() {
+  if (!later.length || drawing.active || (current && !current.done)) return false;
+  const [q, spoken] = later.shift();
+  showLater();
+  send(q, spoken);
+  return true;
 }
 
 // only the last 3 pictures stay on the sheet as images (the page may show only PNG data, not
@@ -255,6 +286,8 @@ $('#newest').addEventListener('click', () => { stick = true; follow(); });
 function send(q, spoken = false) {
   archive();
   anchor = 'end';
+  // a question about the conversation's picture goes with it to the model that reads pictures
+  const picture = messages.some(m => m[2]) && aboutPicture(q);
   // whole turns only, oldest first, so it always starts with a question
   messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
@@ -264,7 +297,7 @@ function send(q, spoken = false) {
   busy('answer', true);
   foot('Thinking');
   clearTrace();
-  const me = { stopped: false, words: '', model: '' };
+  const me = { stopped: false, words: '', model: '', spoken, picture };
   current = me;
   liveNow();
   const on = new Channel();
@@ -306,6 +339,7 @@ function send(q, spoken = false) {
     if (!next) setTalk(null);
     if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
     else if (me.done && !me.stopped && !me.error) foot('Done', me.model);
+    if (!next && nextLater()) return;
     // the talk check goes on until nothing more is said: the hands-free end quits it
     // with how often the strands were told the voice's loudness while it spoke
     if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''} strands ${me.levels || 0} loudest ${(me.loudest || 0).toFixed(2)}` });
@@ -314,7 +348,7 @@ function send(q, spoken = false) {
     else if (next) next.finish(false);
     else if (v.kind === 'Done' && !me.error) listenAgain();
   };
-  invoke('ask', { messages: messages.slice(), on, speak: spoken, voice: said }).then(m => { me.model = m || ''; }, e => {
+  invoke('ask', { messages: messages.map(([r, t]) => [r, t]), on, speak: spoken, picture, voice: said }).then(m => { me.model = m || ''; }, e => {
     if (voiceTurn === me) voiceTurn = null;
     finish(me, String(e));
   });
@@ -334,8 +368,14 @@ function finish(me, error) {
     aloud.dataset.words = me.words;
     aloud.hidden = false;
   }
-  if (selftest === 'talking') invoke('selftest_step', { step: `answered by ${me.model || '?'}: ${me.words.replace(/\s+/g, ' ')}` });
+  by.textContent = me.model && me.words ? `Answered by ${me.model}` : '';
+  if (selftest === 'talking') invoke('selftest_step', { step: `answered by ${me.model || '?'}${me.picture ? ' with the picture' : ''}: ${me.words.replace(/\s+/g, ' ')}` });
   if (error) {
+    // the reason stays on the card, not only in the footer
+    const why = document.createElement('p');
+    why.className = 'why';
+    why.textContent = error;
+    answer.append(why);
     foot('Stopped', error);
     if (selftest === 'talking') invoke('selftest_step', { step: `Failed ${error}` }).then(() => invoke('selftest_step', { step: 'quit' }));
   } else {
@@ -345,6 +385,7 @@ function finish(me, error) {
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
   }
+  if (!(me === voiceTurn && me.speaking)) nextLater();
   if (selftest === 'states') statesCheck(me.model);
   if (selftest === 'asked') {
     invoke('selftest_step', { step: 'done' });
@@ -360,13 +401,27 @@ document.querySelectorAll('.pick[data-mode]').forEach(b => b.addEventListener('c
   card.dataset.mode = mode;
   document.querySelectorAll('.pick[data-mode]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
   input.placeholder = PLACEHOLDER[mode];
+  flip = null;
+  showGuess();
   input.focus();
 }));
 function pickMode(m) {
   document.querySelector(`.pick[data-mode="${m}"]`)?.click();
 }
 const drawing = setupDrawing({
-  invoke, Channel, busy, foot, show,
+  invoke, Channel, busy, show,
+  // a question waiting for the picture stays in the footer over the steps; listening shows its own
+  foot: (s, d) => {
+    if (hearing?.talk && !hearing.overVoice && s === 'Drawing') return;
+    foot(s, later.length && s === 'Drawing' ? LATER : d);
+  },
+  extra: () => ({ fresh: messages.length === 0 }),
+  // the picture is part of the conversation; then what was asked while it was drawn
+  after: (job, p) => {
+    if (p.kind === 'Done') messages = [...messages, ['user', job.asked], ['assistant', DREW, true]].slice(-(MAX_TURNS * 2));
+    if (selftest === 'talking') invoke('selftest_step', { step: p.kind === 'Done' ? `drew ${p.path}` : `Not drawn ${p.text}` });
+    nextLater();
+  },
   // a new picture, or Again, leaves the last one in the conversation above it
   before: () => { archive(); anchor = 'start'; pending = waitingFile = null; shelf.hide(); clearTrace(); },
   // the end-to-end check (HORSE_SELFTEST=draw:<description>): report each piece, quit when done
@@ -388,10 +443,16 @@ $('.ask').addEventListener('submit', e => {
   e.preventDefault();
   if (hearing?.talk) return hearing.finish(true);
   const q = input.value.trim();
-  if (!q || card.dataset.state === 'asking' || drawing.active) return;
+  if (!q || card.dataset.state === 'asking') return;
+  if (drawing.active && isRecording(q)) return foot('Drawing', 'Give the recording once the picture is done');
+  const g = flip ? { mode: flip.to, text: q } : guess(q, mode);
+  if (g.mode === 'draw' && drawing.active) return foot('Drawing', 'One picture at a time. Ask again once this one is done');
   input.value = '';
+  showGuess();
   if (isRecording(q)) return hear(q);
-  if (mode === 'draw') return drawing.start(q);
+  if (g.mode === 'draw') return drawing.start(g.text, q, g.text !== q ? `Drawing: ${g.text}` : '');
+  if (g.mode === 'speak') return readThis(g.text);
+  if (drawing.active) return wait(q, false);
   waitingFile = null;
   if (status.kind !== 'Ready') {
     archive();
@@ -408,7 +469,36 @@ $('.ask').addEventListener('submit', e => {
 input.addEventListener('input', () => {
   handsFree = false;
   if (hearing?.talk) hearing.finish(false);
+  showGuess();
 });
+
+/* the guess, for typed words: a small label says what Enter does when it is not the choice made,
+   and a click or Alt+Enter flips it back to the choice (Tab moves on, as everywhere) */
+const SAYS = { ask: 'Ask it', draw: 'Draw it', speak: 'Read it aloud' };
+let flip = null;             // { from: what was guessed, to: what the person chose instead }
+function showGuess() {
+  const t = input.value.trim(), g = guess(t, mode);
+  if (flip && flip.from !== g.mode) flip = null;
+  guessBtn.hidden = !t || g.mode === mode;
+  guessBtn.textContent = SAYS[flip ? flip.to : g.mode];
+  guessBtn.setAttribute('aria-pressed', String(!!flip));
+}
+function flipGuess() {
+  flip = flip ? null : { from: guess(input.value.trim(), mode).mode, to: mode };
+  showGuess();
+  input.focus();
+}
+guessBtn.addEventListener('click', flipGuess);
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.altKey && !guessBtn.hidden) { e.preventDefault(); flipGuess(); }
+});
+
+/* "read this aloud": the words after it, or the newest answer */
+function readThis(text) {
+  const last = text || aloud.dataset.words || [...past.querySelectorAll('.aloud')].at(-1)?.dataset.words;
+  if (!last) return foot('Nothing to read', 'Ask something first, or give the words after "read this aloud"');
+  readAloud(last, !text, null);
+}
 
 /* a recording's words written down; they stay plain text */
 let hearing = null;          // the recording being written down, or the question being heard
@@ -506,7 +596,7 @@ function talkPress() {
     return hearing.live();
   }
   if (hearing?.talk) return hearing.finish(true);  // pressed again: that was the question
-  if (hearing || drawing.active) return;
+  if (hearing) return;
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
   // barge in: whatever is being written or said stops, and it listens
   if (reading) quiet();
@@ -519,8 +609,9 @@ function talkPress() {
   listenTurn(false);
 }
 // like a phone call; never over a picture, a reading, or anything else listening
-function listenAgain(overVoice = false) {
-  if (handsFree && !hearing && !drawing.active && !reading && mode === 'ask' && card.dataset.view === 'ask') listenTurn(true, overVoice);
+// while a picture is drawn too: what is asked then waits for it, and one waiting is enough
+function listenAgain(overVoice = false, note = '') {
+  if (handsFree && !hearing && !reading && !later.length && card.dataset.view === 'ask') listenTurn(true, overVoice, note);
 }
 // the answer being said stops: the person cut in
 function cutIn() {
@@ -529,7 +620,8 @@ function cutIn() {
   busy('speak', false);
 }
 // `overVoice`: opened while the answer is said, out of sight until the voice ends or is cut into
-function listenTurn(again, overVoice = false) {
+// `note`: said in the footer for the first moments ("Didn't catch that")
+function listenTurn(again, overVoice = false, note = '') {
   const me = { talk: true, again, overVoice, done: false, recording: false, cancelled: false, clock: null };
   hearing = me;
   pending = waitingFile = null;
@@ -539,7 +631,7 @@ function listenTurn(again, overVoice = false) {
     const t0 = Date.now();
     const tick = () => {
       const s = Math.floor((Date.now() - t0) / 1000);
-      foot('Listening', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+      foot('Listening', note && s < 3 ? note : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
     };
     tick();
     me.clock = setInterval(tick, 250);
@@ -549,34 +641,57 @@ function listenTurn(again, overVoice = false) {
     me.overVoice = false;
     busy('listen', true);
     setTalk('listening');
-    foot('Listening', again ? 'Say the next question' : 'Opening the microphone');
+    foot('Listening', note || (again ? 'Say the next question' : 'Opening the microphone'));
     clock();
   };
   if (!overVoice) me.live();
   const still = () => { clearInterval(me.clock); me.recording = false; card.style.removeProperty('--level'); };
-  const end = (text, error) => {
+  const end = (text, error, sure = 1) => {
     if (me.done || me !== hearing) return;
     me.done = true;
     still();
     hearing = null;
     busy('listen', false);
     if (card.dataset.talk !== 'speaking') setTalk(null);
-    if (selftest === 'talking') {
-      invoke('selftest_step', { step: error ? `Failed ${error}` : `heard ${text}` });
-      if (error || !text) setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+    const quit = () => selftest === 'talking' && setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+    if (selftest === 'talking') invoke('selftest_step', { step: error ? `Failed ${error}` : `heard ${text} (sure ${sure.toFixed(2)})` });
+    if (me.cancelled) { quit(); return foot('Ready', 'Ask anything'); }
+    // not speech: noise the speech model made words of, or heard right after the answer and unsure;
+    // never asked, and it listens once more
+    if (error === "Didn't catch that." || (text && again && sure < UNSURE)) {
+      if (selftest === 'talking' && !error) invoke('selftest_step', { step: `ignored ${text}` });
+      if (handsFree && ++misses < 2) return listenAgain(false, "Didn't catch that. Say it again");
+      handsFree = false;
+      misses = 0;
+      quit();
+      return foot("Didn't catch that", 'So the microphone is off');
     }
-    if (me.cancelled) return foot('Ready', 'Ask anything');
     if (error || !text) {
       handsFree = false;
+      quit();
       if (again && (!text || error === 'Nothing was heard.')) return foot('Ready', 'Nothing heard, so the microphone is off');
       return foot('Not heard', error || 'No speech was heard.');
     }
-    // the choice when the words arrive wins: Draw pressed while it listened draws them
-    if (mode === 'draw') {
+    misses = 0;
+    // the guess, and the choice when the words arrive: Draw pressed while it listened draws them
+    const g = guess(text, mode);
+    if (g.mode === 'speak') {
       handsFree = false;
-      return drawing.start(text);
+      return readThis(g.text);
     }
     handsFree = true;
+    if (g.mode === 'draw') {
+      if (drawing.active) {
+        foot('Drawing', 'One picture at a time. Say it again once this one is done');
+        return listenAgain();
+      }
+      drawing.start(g.text, text, `Drawing: ${g.text}`);
+      // the conversation goes on while it draws
+      return listenAgain();
+    }
+    // a question asked in Draw: the conversation goes on in Ask, so what follows is asked too
+    if (mode === 'draw') pickMode('ask');
+    if (drawing.active) return wait(text, true);
     send(text, true);
   };
   me.finish = keep => {
@@ -627,7 +742,7 @@ function listenTurn(again, overVoice = false) {
       setTalk('hearing');
       return foot('Listening', 'Writing down what you said');
     }
-    end(p.kind === 'Done' ? p.text : null, p.kind === 'Failed' ? p.text : null);
+    end(p.kind === 'Done' ? p.text : null, p.kind === 'Failed' ? p.text : null, p.sure ?? 1);
   };
   invoke('record', { on, talk: true }).catch(e => end(null, String(e)));
 }
@@ -704,12 +819,16 @@ $('#fresh').addEventListener('click', () => {
   if (hearing?.talk) hearing.finish(false);
   if (voiceTurn) invoke('stop_speaking');
   if (reading) quiet();
+  drawing.stop();
   drawing.clear();
   pending = waitingFile = null;
   messages = [];
+  later = [];
+  showLater();
   past.replaceChildren();
   answer.textContent = '';
   asked.textContent = '';
+  by.textContent = '';
   aloud.hidden = true;
   show('rest');
   foot('Ready', 'Ask anything');
@@ -777,7 +896,8 @@ $('#stop').addEventListener('click', () => {
 
 /* closing: Esc, or a click anywhere outside the card; a hidden panel never listens again */
 // put away: a turn still listening is thrown away, and nothing listens again
-const putAway = () => { handsFree = false; if (hearing?.talk) hearing.finish(false); };
+// a question waiting for the picture goes too: nothing is asked or said with the panel hidden
+const putAway = () => { handsFree = false; later = []; showLater(); if (hearing?.talk) hearing.finish(false); };
 const hide = () => { putAway(); invoke('hide_panel'); };
 window.__TAURI__.event?.listen('panel-hidden', putAway);
 addEventListener('keydown', e => {

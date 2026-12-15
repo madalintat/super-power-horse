@@ -27,8 +27,10 @@ pub enum Heard {
         done: usize,
         total: usize,
     },
+    /// `sure`: how sure the speech model was that it heard speech, 0 to 1.
     Done {
         text: String,
+        sure: f32,
     },
     Failed {
         text: String,
@@ -112,7 +114,7 @@ pub fn listen_file(
         *s.listening.lock().unwrap() = None;
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match words {
-            Ok(text) => Heard::Done { text },
+            Ok(text) => Heard::Done { text, sure: 1.0 },
             Err(text) => Heard::Failed { text },
         });
     });
@@ -199,6 +201,7 @@ pub fn record(
         while talk && !cut_in && voice_on() && gave_up.is_none() {
             gave_up = ended();
         }
+        let mut sure = 1.0;
         let words = match gave_up {
             Some(_) => Err("Cancelled. The recording was thrown away.".to_string()),
             None => listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref()),
@@ -228,13 +231,14 @@ pub fn record(
                 keep_rx
                     .recv_timeout(LONGEST)
                     .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout))
-                    .then_some(0)
+                    .then_some((0, 1.0))
             };
             // decided: a Cancel from now on stops the writing down instead (finish_record)
             app.state::<Shared>().recorder.lock().unwrap().take();
-            let Some(start) = start else {
+            let Some((start, how_sure)) = start else {
                 return Err("Cancelled. The recording was thrown away.".to_string());
             };
+            sure = how_sure;
             let (_scratch, file) = mic.finish()?;
             // what was heard while the voice played is not part of the question
             let file = match start {
@@ -256,24 +260,35 @@ pub fn record(
                 },
                 &stop,
             )
+            // what a speech model makes up from noise is never a question
+            .and_then(|w| match talk && horse_core::talk::misheard(&w, sure) {
+                true => Err(horse_core::talk::MISHEARD.to_string()),
+                false => Ok(w),
+            })
         });
         if !talk {
             keep_words(&app, "From the microphone", &words, started);
         }
         let s = app.state::<Shared>();
-        // no question: the spoken conversation is over, and so is the echo cancelling,
-        // once the answer being said (if one is) is done
+        // no question: the echo cancelling ends once the answer being said (if one is)
+        // is done, and so does the spoken conversation, unless the turn was only not
+        // caught: then it listens again, the conversation kept
         if !words.as_ref().is_ok_and(|w| !w.trim().is_empty()) {
             let said = s.speaking.lock().unwrap().is_some();
             s.echo.lock().unwrap().settle(false, said);
-            drop(s.realtime.lock().unwrap().take());
             drop(s.heard.lock().unwrap().take());
+            if !words
+                .as_ref()
+                .is_err_and(|e| e == horse_core::talk::MISHEARD)
+            {
+                drop(s.realtime.lock().unwrap().take());
+            }
         }
         *s.recorder.lock().unwrap() = None;
         *s.listening.lock().unwrap() = None;
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match words {
-            Ok(text) => Heard::Done { text },
+            Ok(text) => Heard::Done { text, sure },
             Err(text) => Heard::Failed { text },
         });
     });

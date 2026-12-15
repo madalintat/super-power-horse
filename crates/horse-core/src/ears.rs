@@ -345,19 +345,204 @@ mod tests {
         );
     }
 
-    /// The real models, when a check has already fetched them: speech against
-    /// a hum, and Smart Turn's answer is a probability.
-    #[test]
-    fn the_real_models_tell_a_tone_from_quiet() {
-        let d = dir();
-        let Ok(mut ears) = Ears::load(&d) else {
-            return eprintln!("skipped: no models in {}", d.display());
+    /// Sounds that are not speech, 10 s each at 16 kHz: mains hum with its harmonics,
+    /// a fan (pink and brown noise), a steady tone, chords changing; `amp` of full scale.
+    pub(crate) fn not_speech(amp: f32) -> Vec<(&'static str, Vec<f32>)> {
+        let n = 10 * 16000;
+        let t = |i: usize| i as f32 / 16000.0;
+        let sine = |f: f32, i: usize| (std::f32::consts::TAU * f * t(i)).sin();
+        let hum = |f0: f32| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    amp * [1.0, 2.0, 3.0, 5.0, 7.0]
+                        .iter()
+                        .map(|k| sine(f0 * k, i) / k)
+                        .sum::<f32>()
+                        / 1.7
+                })
+                .collect()
         };
-        ears.reset();
-        let hum: Vec<f32> = (0..CHUNK).map(|i| (i as f32 * 0.07).sin() * 0.05).collect();
-        let p = ears.speech(&hum);
-        assert!((0.0..0.5).contains(&p), "a hum is not speech: {p}");
-        let f = ears.finished(&vec![0.0; 16000]);
-        assert!((0.0..=1.0).contains(&f), "{f}");
+        let mut seed = 1u32;
+        let mut white = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        // pink by Paul Kellet's filter, brown by a leaky sum
+        let mut b = [0f32; 6];
+        let pink: Vec<f32> = (0..n)
+            .map(|_| {
+                let w = white();
+                b[0] = 0.99886 * b[0] + w * 0.0555179;
+                b[1] = 0.99332 * b[1] + w * 0.0750759;
+                b[2] = 0.969 * b[2] + w * 0.153852;
+                b[3] = 0.8665 * b[3] + w * 0.3104856;
+                b[4] = 0.55 * b[4] + w * 0.5329522;
+                b[5] = -0.7616 * b[5] - w * 0.016898;
+                amp * (b.iter().sum::<f32>() + w * 0.5362) / 4.0
+            })
+            .collect();
+        let mut br = 0f32;
+        let brown: Vec<f32> = (0..n)
+            .map(|_| {
+                br = (br + 0.02 * white()) / 1.02;
+                amp * br * 8.0
+            })
+            .collect();
+        const CHORDS: [[f32; 3]; 4] = [
+            [261.6, 329.6, 392.0],
+            [220.0, 261.6, 329.6],
+            [174.6, 220.0, 261.6],
+            [196.0, 246.9, 293.7],
+        ];
+        let chords = (0..n)
+            .map(|i| {
+                amp * CHORDS[i / 16000 % 4]
+                    .iter()
+                    .map(|&f| sine(f, i))
+                    .sum::<f32>()
+                    / 3.0
+            })
+            .collect();
+        vec![
+            ("50 Hz hum", hum(50.0)),
+            ("60 Hz hum", hum(60.0)),
+            ("pink noise", pink),
+            ("brown noise", brown),
+            (
+                "180 Hz tone",
+                (0..n).map(|i| amp * sine(180.0, i)).collect(),
+            ),
+            ("chords", chords),
+        ]
+    }
+
+    /// The app's own voice (Kokoro) saying one word, or a question, at 16 kHz.
+    fn speech_fixtures() -> Vec<(String, Vec<f32>)> {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/speech");
+        let mut all: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        all.sort();
+        all.into_iter()
+            .map(|p| {
+                let s = crate::talk::Tail::default().read(&p);
+                (
+                    p.display().to_string(),
+                    s.iter().map(|&v| v as f32 / 32768.0).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// What a turn listening to `sound` (16 kHz) says first, after 0.5 s of quiet and
+    /// with 4 s after (a word Smart Turn takes for unfinished ends after 3 s); with `voice`, as if the app's own voice played meanwhile.
+    fn turn_on(ears: &mut Ears, sound: &[f32], voice: bool) -> crate::talk::Heard {
+        use crate::talk::{Heard, Turn};
+        let to_i16 = |x: &f32| (x.clamp(-1.0, 1.0) * 32767.0) as i16;
+        let all: Vec<i16> = std::iter::repeat_n(0i16, 8000)
+            .chain(sound.iter().map(to_i16))
+            .chain(std::iter::repeat_n(0i16, 64000))
+            .collect();
+        let mut t = Turn::with(ears);
+        t.voice(voice);
+        all.chunks(1600)
+            .map(|c| t.hear(c))
+            .find(|h| *h != Heard::Listening)
+            .unwrap_or(Heard::Listening)
+    }
+
+    /// The real models: only when HORSE_EARS_DIR names a folder with them (the app
+    /// keeps its own in ~/.local/share/super-power-horse/ears), so a test never reads
+    /// a person's data by itself. Hum, fans, a tone and chords, soft or loud, are never
+    /// a turn and never cut in; one word in the app's own voice is a turn.
+    #[test]
+    fn the_real_models_hear_one_word_and_never_a_hum_a_fan_a_tone_or_chords() {
+        use crate::talk::Heard;
+        let Some(d) = std::env::var_os("HORSE_EARS_DIR") else {
+            return eprintln!("skipped: set HORSE_EARS_DIR to a folder with the ears models");
+        };
+        let mut ears = Ears::load(Path::new(&d)).unwrap();
+        for amp in [0.05, 0.3] {
+            for (name, sound) in not_speech(amp) {
+                assert_eq!(
+                    turn_on(&mut ears, &sound, false),
+                    Heard::Nothing,
+                    "{name} at {amp}"
+                );
+                assert_eq!(
+                    turn_on(&mut ears, &sound, true),
+                    Heard::Listening,
+                    "{name} at {amp} cut in"
+                );
+            }
+        }
+        let clips = speech_fixtures();
+        assert!(clips.len() >= 5);
+        for (name, sound) in clips {
+            assert_eq!(turn_on(&mut ears, &sound, false), Heard::Over, "{name}");
+            // said loud over the voice, it cuts in
+            let loud: Vec<f32> = sound.iter().map(|x| x * 2.0).collect();
+            assert_eq!(
+                turn_on(&mut ears, &loud, true),
+                Heard::CutIn,
+                "{name} over the voice"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod measure {
+    use super::*;
+
+    /// Silero over each 16 kHz WAV in HORSE_EARS_CLIPS, chunk by chunk as Talk reads it:
+    /// how the speech rule in `talk` (SURE, SURE_RUN) was measured.
+    /// HORSE_EARS_DIR=… HORSE_EARS_CLIPS=… cargo test -p horse-core measure_clips -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn measure_clips() {
+        let ears_dir = std::env::var_os("HORSE_EARS_DIR").expect("HORSE_EARS_DIR");
+        let clips = std::env::var_os("HORSE_EARS_CLIPS").expect("HORSE_EARS_CLIPS");
+        let mut ears = Ears::load(Path::new(&ears_dir)).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(clips)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        for f in files {
+            let s = crate::talk::Tail::default().read(&f);
+            let x: Vec<f32> = s.iter().map(|&v| v as f32 / 32768.0).collect();
+            ears.reset();
+            let p: Vec<f32> = x
+                .as_chunks::<CHUNK>()
+                .0
+                .iter()
+                .map(|c| ears.speech(c))
+                .collect();
+            let over = |t: f32| p.iter().filter(|&&v| v >= t).count();
+            let max = p.iter().cloned().fold(0.0, f32::max);
+            let (mut run, mut longest) = (0, 0);
+            for v in &p {
+                run = if *v >= 0.8 { run + 1 } else { 0 };
+                longest = longest.max(run);
+            }
+            println!("longest run >=.8: {longest}");
+            let trace: String = p
+                .iter()
+                .map(|v| char::from(b'0' + (v * 9.99) as u8))
+                .collect();
+            println!(
+                "{:42} max {max:.2} >=.5 {:3} >=.8 {:3} >=.9 {:3} of {:3}  {}",
+                f.file_name().unwrap().to_string_lossy(),
+                over(0.5),
+                over(0.8),
+                over(0.9),
+                p.len(),
+                trace
+            );
+        }
     }
 }

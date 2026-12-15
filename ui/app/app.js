@@ -41,13 +41,15 @@ function seconds(ms) {
   return `${Math.round(s / 60)} minutes`;
 }
 
-async function picture(s) {
-  if (!s.files?.length) return null;
-  if (!pictures.has(s.id)) {
-    const b64 = await invoke('sheet_file', { id: s.id, name: s.files[0] }).catch(() => null);
-    pictures.set(s.id, b64 ? `data:image/png;base64,${b64}` : null);
+// `name`: one of the sheet's pictures, its first when not given
+async function picture(s, name = s.files?.[0]) {
+  if (!name) return null;
+  const k = `${s.id}/${name}`;
+  if (!pictures.has(k)) {
+    const b64 = await invoke('sheet_file', { id: s.id, name }).catch(() => null);
+    pictures.set(k, b64 ? `data:image/png;base64,${b64}` : null);
   }
-  return pictures.get(s.id);
+  return pictures.get(k);
 }
 
 /* the stack */
@@ -95,13 +97,19 @@ async function show(id, focus) {
   }
   const q = t => el('p', { className: 'q', textContent: t });
   const kids = [];
-  if (s.kind === 'ask') {
-    for (const [role, text] of s.turns) kids.push(role === 'user' ? q(text) : el('div', { className: 'a' }, render(text)));
+  const fig = (alt, name) => {
+    const img = el('img', { alt });
+    picture(s, name).then(src => { if (src && openId === id) img.src = src; });
+    return el('figure', { className: 'picture' }, img);
+  };
+  // a conversation, pictures drawn in it in their place
+  if (s.kind === 'ask' || s.turns.length) {
+    s.turns.forEach(([role, text], i) => kids.push(
+      role === 'user' ? q(text)
+        : role === 'picture' ? fig(s.turns[i - 1]?.[1] ?? '', text)
+          : el('div', { className: 'a' }, render(text))));
   } else if (s.kind === 'draw') {
-    kids.push(q(s.prompt));
-    const img = el('img', { alt: s.prompt });
-    kids.push(el('figure', { className: 'picture' }, img));
-    picture(s).then(src => { if (src && openId === id) img.src = src; });
+    kids.push(q(s.prompt), fig(s.prompt));
   } else if (s.kind === 'listen') {
     kids.push(q(s.title), el('p', { className: 'a', textContent: s.text }));
   } else {
@@ -150,7 +158,7 @@ $('#yes').addEventListener('click', async () => {
     $('#confirm-q').textContent = `It could not be deleted: ${e}`;
     return;
   }
-  pictures.delete(openId);
+  for (const k of pictures.keys()) if (k.startsWith(`${openId}/`)) pictures.delete(k);
   const after = sheets[i + 1] ?? sheets[i - 1];
   await load(after?.id);
   (stack.querySelector('[aria-selected="true"]') ?? $('#computer')).focus();

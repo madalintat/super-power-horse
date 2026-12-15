@@ -77,6 +77,80 @@ pub(crate) fn keep_answer(
     }
 }
 
+/// The id of the conversation's sheet, once it has one.
+pub(crate) fn conversation_id(conversation: &Mutex<Option<Sheet>>) -> Option<String> {
+    let c = conversation.lock().unwrap();
+    c.as_ref().map(|s| s.id.clone()).filter(|id| !id.is_empty())
+}
+
+/// A picture drawn in the conversation: it joins the conversation's sheet as a
+/// ("picture", file name) turn after what was asked, or starts a Draw sheet.
+/// `drew_in` is the conversation it was asked in: if New came meanwhile, the
+/// picture keeps a sheet of its own and leaves the new conversation alone.
+pub(crate) fn keep_picture(
+    root: &Path,
+    conversation: &Mutex<Option<Sheet>>,
+    drew_in: Option<String>,
+    asked: &str,
+    png: &[u8],
+    started: Instant,
+) {
+    let mut c = conversation.lock().unwrap();
+    let same = c
+        .as_ref()
+        .map(|s| s.id.as_str())
+        .filter(|id| !id.is_empty())
+        == drew_in.as_deref();
+    if let Some(s) = c.as_mut().filter(|s| same && !s.id.is_empty()) {
+        let name = format!("picture-{}.png", s.files.len() + 1);
+        let id = s.id.clone();
+        let mut next = s.clone();
+        next.turns.extend([
+            ("user".into(), asked.into()),
+            ("picture".into(), name.clone()),
+        ]);
+        next.files.push(name.clone());
+        match sheets::add_file(root, &id, &name, png).and_then(|_| sheets::update(root, &id, &next))
+        {
+            Ok(()) => return *s = next,
+            // deleted outside the app: the picture starts a sheet of its own
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return eprintln!("Could not keep the sheet: {e}"),
+        }
+    }
+    let mut s = finished(Kind::Draw, asked, started);
+    s.turns = vec![
+        ("user".into(), asked.into()),
+        ("picture".into(), "picture.png".into()),
+    ];
+    if let Some(id) = keep_in(root, &s, &[("picture.png", png)]) {
+        (s.id, s.files) = (id, vec!["picture.png".into()]);
+        if same {
+            *c = Some(s);
+        }
+    }
+}
+
+/// The newest picture of the conversation, as PNG.
+pub(crate) fn last_picture(
+    root: &Path,
+    conversation: &Mutex<Option<Sheet>>,
+) -> Result<Vec<u8>, String> {
+    let c = conversation.lock().unwrap();
+    let s = c
+        .as_ref()
+        .ok_or("There is no picture in this conversation.")?;
+    let name = s
+        .turns
+        .iter()
+        .rev()
+        .find(|(role, _)| role == "picture")
+        .map(|(_, name)| name)
+        .ok_or("There is no picture in this conversation.")?;
+    sheets::file(root, &s.id, name)
+        .map_err(|_| "That picture is gone: its sheet was deleted.".into())
+}
+
 /// The conversation's sheet `id` is being deleted: what it held is never saved again.
 fn forget(conversation: &Mutex<Option<Sheet>>, id: &str) {
     let mut c = conversation.lock().unwrap();
@@ -192,6 +266,159 @@ mod tests {
             s.turns,
             vec![turn("user", "the weather?"), turn("assistant", "sunny")]
         );
+    }
+
+    #[test]
+    fn a_picture_and_the_questions_after_it_are_one_sheet() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        assert!(last_picture(d.path(), &c).is_err(), "no picture yet");
+        let drew = turn("user", "Draw me a picture of a horse.");
+        keep_picture(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            &drew.1,
+            b"horse png",
+            Instant::now(),
+        );
+        assert_eq!(last_picture(d.path(), &c).unwrap(), b"horse png");
+        let asked = [
+            drew.clone(),
+            turn("assistant", "I drew it."),
+            turn("user", "What do you think about this picture?"),
+        ];
+        keep_answer(
+            d.path(),
+            &c,
+            &asked,
+            "A brown horse.",
+            "see-model",
+            Instant::now(),
+        );
+        keep_picture(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            "And a cat.",
+            b"cat png",
+            Instant::now(),
+        );
+        let s = only_sheet(d.path());
+        assert_eq!(s.kind, Kind::Draw);
+        assert_eq!(s.title, "Draw me a picture of a horse.");
+        assert_eq!(
+            s.turns,
+            vec![
+                drew,
+                turn("picture", "picture.png"),
+                turn("user", "What do you think about this picture?"),
+                turn("assistant", "A brown horse."),
+                turn("user", "And a cat."),
+                turn("picture", "picture-2.png"),
+            ]
+        );
+        assert_eq!(s.files, ["picture.png", "picture-2.png"]);
+        assert_eq!(s.model.as_deref(), Some("see-model"));
+        assert_eq!(last_picture(d.path(), &c).unwrap(), b"cat png");
+    }
+
+    #[test]
+    fn a_picture_drawn_in_a_conversation_joins_its_sheet() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let q1 = turn("user", "Hi");
+        keep_answer(
+            d.path(),
+            &c,
+            std::slice::from_ref(&q1),
+            "Hello.",
+            "m",
+            Instant::now(),
+        );
+        keep_picture(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            "a fox",
+            b"fox",
+            Instant::now(),
+        );
+        let s = only_sheet(d.path());
+        assert_eq!(s.kind, Kind::Ask);
+        assert_eq!(s.turns.last(), Some(&turn("picture", "picture-1.png")));
+        assert_eq!(s.files, ["picture-1.png"]);
+        assert_eq!(
+            sheets::file(d.path(), &s.id, "picture-1.png").unwrap(),
+            b"fox"
+        );
+        // its sheet deleted: the next picture starts a sheet of its own
+        forget(&c, &s.id);
+        sheets::delete(d.path(), &s.id).unwrap();
+        keep_picture(
+            d.path(),
+            &c,
+            conversation_id(&c),
+            "an owl",
+            b"owl",
+            Instant::now(),
+        );
+        let s = only_sheet(d.path());
+        assert_eq!(
+            s.turns,
+            vec![turn("user", "an owl"), turn("picture", "picture.png")]
+        );
+    }
+
+    #[test]
+    fn a_picture_finished_after_new_keeps_to_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Mutex::new(None);
+        let old = turn("user", "Hi");
+        keep_answer(
+            d.path(),
+            &c,
+            std::slice::from_ref(&old),
+            "Hello.",
+            "m",
+            Instant::now(),
+        );
+        let drew_in = conversation_id(&c);
+        assert!(drew_in.is_some());
+        // New, and a question answered, while the picture was drawn
+        *c.lock().unwrap() = None;
+        let new = turn("user", "Fresh start");
+        keep_answer(
+            d.path(),
+            &c,
+            std::slice::from_ref(&new),
+            "Yes.",
+            "m",
+            Instant::now(),
+        );
+        let now = conversation_id(&c);
+        keep_picture(d.path(), &c, drew_in, "a fox", b"fox", Instant::now());
+        assert_eq!(
+            conversation_id(&c),
+            now,
+            "the new conversation stays the conversation"
+        );
+        let all = sheets::list(d.path());
+        assert_eq!(all.len(), 3, "the picture has a sheet of its own");
+        for s in &all {
+            let pictures = s.turns.iter().filter(|(r, _)| r == "picture").count();
+            assert_eq!(
+                pictures,
+                usize::from(s.turns[0].1 == "a fox"),
+                "{:?}",
+                s.turns
+            );
+        }
+        // New with nothing asked yet: the picture does not start the next conversation either
+        let drew_in = conversation_id(&c);
+        *c.lock().unwrap() = None;
+        keep_picture(d.path(), &c, drew_in, "an owl", b"owl", Instant::now());
+        assert!(c.lock().unwrap().is_none());
     }
 
     #[test]

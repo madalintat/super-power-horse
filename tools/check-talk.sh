@@ -20,6 +20,11 @@
 # linked into a models folder of the check's own (beside links to the talk, listen
 # and voice models of ~/models, never written) and chosen to hear and answer aloud;
 # two questions go to it as sound and its spoken answers must say Paris and Rome.
+# CHECK_PICTURE=1: one conversation with a picture in it. "Draw me a picture of a horse."
+# is said in Ask (the guess draws it); while it draws, "What do you think about this
+# picture?" is said, waits for the picture, and is answered with it by the model that
+# reads pictures (CHECK_SEE, gemma-4-E2B-it-Q4_0 by default), aloud; then only noise is
+# played into the microphone, and it must be asked nothing.
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2")
 PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
@@ -31,6 +36,7 @@ V=horse_check_$$
 # the app's own echo canceller reaches PipeWire too, and only ever joins these two
 export HORSE_MIC=${V}_mic HORSE_SPEAKER=${V}_speaker
 BARGE=${CHECK_BARGE:-}
+PICTURE=${CHECK_PICTURE:-}
 T=
 # cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
 cleanup() {
@@ -64,12 +70,19 @@ out = wave.open(sys.argv[3], "wb")
 out.setparams(w.getparams())
 out.writeframes(full[:cut].tobytes() + bytes(int(rate * 1.5) * 2) + full[cut:].tobytes())
 PY
-Q=3 LAST=4 TURNS=3
+Q=3 LAST=4 TURNS=3 SAID=3
 if [ -n "$BARGE" ]; then
   # one question to warm the voice up, one asking for a long answer, one cut in over it, then the quiet one
   echo "Tell me about the city of Paris, in four or five sentences." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
   echo "Sorry, what is the capital of Italy, in one short sentence?" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q3.wav" 2>/dev/null
-  Q=2 LAST=4 TURNS=3
+  Q=2 LAST=4 TURNS=3 SAID=2
+fi
+if [ -n "$PICTURE" ]; then
+  echo "Draw me a picture of a horse." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q1.wav" 2>/dev/null
+  echo "What do you think about this picture?" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
+  # noise only: a fan or a room, three seconds of it, as loud as speech
+  ffmpeg -nostdin -y -v error -f lavfi -i "anoisesrc=color=pink:amplitude=0.25:duration=3:sample_rate=22050" -ac 1 -c:a pcm_s16le "$T/q3.wav"
+  Q=3 LAST=3 TURNS=0 SAID=1
 fi
 
 load() { pactl load-module "$@" > /dev/null; }
@@ -199,6 +212,7 @@ if [ -n "${CHECK_VOICE:-}" ]; then
 fi
 LISTEN=""
 [ -n "${CHECK_LISTEN:-}" ] && LISTEN=", \"listen\": \"$CHECK_LISTEN\""
+[ -n "$PICTURE" ] && LISTEN="$LISTEN, \"see\": \"${CHECK_SEE:-gemma-4-E2B-it-Q4_0}\""
 V2V=${CHECK_V2V:-}
 if [ -n "$V2V" ]; then
   # links to files, in folders of its own: nothing it writes can reach ~/models
@@ -236,7 +250,7 @@ PY
   pw-record --target ${V}_both -P "{ stream.capture.sink = true node.dont-fallback = true }" --rate 16000 --channels 2 --format s16 "$T/heard.wav" &
 fi
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
-  T=$0 OUT=$2 PW_PLAY=$3 V=$4 Q=$5 LAST=$6 BARGE=$7
+  T=$0 OUT=$2 PW_PLAY=$3 V=$4 Q=$5 LAST=$6 BARGE=$7 SAID=$8
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
@@ -281,7 +295,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
     for p in $(mine llama-tts); do echo "$p" >> "$T/voice-tts"; done
     [ -n "$(mine horse)" ] || break; sleep 0.2
   done
-  grep "selftest: \\(heard\\|said\\|Failed\\)" "$T/horse.log" | sed "s/^selftest: /  /"
+  grep "selftest: \\(heard\\|said\\|Failed\\|drew\\|Not drawn\\|waiting\\|ignored\\|answered\\)" "$T/horse.log" | sed "s/^selftest: /  /" | cut -c1-300
   echo "voice servers: $(sort -u "$T/voice-server" 2>/dev/null | wc -l), llama-tts runs: $(sort -u "$T/voice-tts" 2>/dev/null | wc -l)"
   echo "connected:"; sort -u "$T/wired" | sed "s/^/  /"
   ! grep -v "horse_check\|horse_echo_" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
@@ -289,7 +303,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   grep -q "pw-record ${V}_mic" "$T/wired" || grep -q "^echo ${V}_mic ${V}_speaker " "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
   ! grep "^echo" "$T/wired" | grep -qv "^echo ${V}_mic ${V}_speaker " || { echo "FAIL: an echo canceller on a real device"; exit 1; }
   # all said to the end, but the one cut into
-  [ "$(grep -c "selftest: said Done" "$T/horse.log")" = "$Q" ] || { echo "FAIL: $Q answers were not said"; tail -5 "$T/horse.log"; exit 1; }
+  [ "$(grep -c "selftest: said Done" "$T/horse.log")" = "$SAID" ] || { echo "FAIL: $SAID answers were not said"; tail -5 "$T/horse.log"; exit 1; }
   # the strands moved with the voice: loudness came while each answer was said, and some of it loud
   grep "selftest: said Done" "$T/horse.log" | while read -r _ _ _ _ n _ loud; do
     case "$loud" in 0.[3-9]*|1.*) ;; *) n=0 ;; esac
@@ -304,7 +318,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   # the engine can take over 10 s to stop while other apps hold the card
   for i in $(seq 30); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
-' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V" "$Q" "$LAST" "$BARGE"
+' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V" "$Q" "$LAST" "$BARGE" "$SAID"
 
 [ ! -e "$T/REAL-PLAYER-USED" ] || { echo "FAIL: the real player was called"; exit 1; }
 [ -s "$T/played.times" ] || { echo "FAIL: nothing was said into the stand-in player"; exit 1; }
@@ -315,6 +329,31 @@ done
 # the sound kept by the stand-in player, written down again by a horse of its own
 ffmpeg -nostdin -v error -f concat -safe 0 -i "$(for f in "$T"/played/*.wav; do echo "file '$f'"; done > "$T/list"; echo "$T/list")" "$T/answers.wav"
 heard=$(TMPDIR="$T" "$BIN" listen "$T/answers.wav" 2>/dev/null)
+if [ -n "$PICTURE" ]; then
+  echo "the answer, heard back: $heard" | cut -c1-400
+  log="$T/horse.log"
+  grep -q "selftest: heard Draw me a picture of a horse" "$log" || { echo "FAIL: the drawing was not heard"; exit 1; }
+  grep -q "selftest: drew $T/pictures/" "$log" || { echo "FAIL: no picture was drawn into the check's own Pictures"; exit 1; }
+  # asked while it drew: it waited, and was answered after the picture, with it, by the model that reads pictures
+  w=$(grep -n "selftest: waiting What do you think about this picture" "$log" | cut -d: -f1)
+  d=$(grep -n "selftest: drew " "$log" | cut -d: -f1)
+  [ -n "$w" ] && [ "$w" -lt "$d" ] || { echo "FAIL: the question was not heard while the picture was drawn"; exit 1; }
+  grep "selftest: answered by" "$log" | sed "s/^selftest: /  /" | cut -c1-300
+  [ "$(grep -c "selftest: answered by" "$log")" = 1 ] || { echo "FAIL: not one answer: the noise was asked"; exit 1; }
+  grep -q "selftest: answered by ${CHECK_SEE:-gemma-4-E2B-it-Q4_0} with the picture: .*[Hh]orse" "$log" || { echo "FAIL: the answer was not about the horse, from the model that reads pictures"; exit 1; }
+  echo "$heard" | grep -qi horse || { echo "FAIL: the answer said aloud did not speak of the horse"; exit 1; }
+  # the noise: heard as nothing, or not caught, and never asked
+  sed -n '/selftest: said Done/,$p' "$log" | grep "selftest: \(heard\|ignored\|Failed\)" | sed "s/^selftest: /  after the answer: /"
+  python3 -I - "$T" <<'PY'
+import json, sys
+s = [json.load(open(f)) for f in __import__("glob").glob(sys.argv[1] + "/data/super-power-horse/sheets/*/sheet.json")]
+print("sheets:", len(s), [(x["kind"], x["files"], [t[0] for t in x["turns"]], x["model"]) for x in s])
+if len(s) != 1 or s[0]["files"] != ["picture.png"] or [t[0] for t in s[0]["turns"]] != ["user", "picture", "user", "assistant"]:
+    sys.exit("FAIL: the picture and the question about it are not one sheet")
+PY
+  echo "PASS: drawn by voice; asked about by voice while it drew; answered after it with the picture by the model that reads pictures, aloud; one sheet; the noise was asked nothing"
+  exit 0
+fi
 echo "the answers, heard back: $heard" | cut -c1-400
 echo "$heard" | grep -qi paris || { echo "FAIL: the first answer did not say Paris"; exit 1; }
 echo "$heard" | grep -qi rome || { echo "FAIL: the second answer did not say Rome"; exit 1; }

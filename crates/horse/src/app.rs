@@ -115,6 +115,22 @@ fn talk_role(r: &horse_core::gateway::Routes, speak: Option<bool>) -> &'static s
     }
 }
 
+/// Which model answers, and the picture it sees: the one that reads pictures, with the
+/// conversation's newest picture, when the question is about it. With no such model, or no
+/// picture any more, Ask's model answers from the words alone.
+fn answer_role(
+    r: &horse_core::gateway::Routes,
+    speak: Option<bool>,
+    picture: bool,
+    png: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> (&'static str, Option<Vec<u8>>) {
+    let sees = picture && r.aliases.get("see").is_some_and(|id| r.ids.contains(id));
+    match sees.then(png).and_then(Result::ok) {
+        Some(png) => ("see", Some(png)),
+        None => (talk_role(r, speak), None),
+    }
+}
+
 /// The model chosen to hear and answer aloud, while it is here.
 pub(crate) fn voice_to_voice(r: &horse_core::gateway::Routes) -> Option<String> {
     r.aliases
@@ -125,12 +141,15 @@ pub(crate) fn voice_to_voice(r: &horse_core::gateway::Routes) -> Option<String> 
 
 /// Asks the everyday model; the answer comes back piece by piece on `on`,
 /// and is also said out loud as it comes when `speak` is set, with what the voice does on `voice`.
+/// With `picture` the question is about the conversation's newest picture: it goes
+/// with the picture to the model that reads pictures.
 /// Returns the id of the model that answers.
 #[tauri::command]
 fn ask(
     messages: Vec<(String, String)>,
     on: Channel<Piece>,
     speak: Option<bool>,
+    picture: Option<bool>,
     voice: Channel<crate::speaking::Said>,
     state: State<Shared>,
     app: AppHandle,
@@ -138,11 +157,20 @@ fn ask(
     if !matches!(*state.status.lock().unwrap(), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    let role = talk_role(&state.shelf.routes().read().unwrap(), speak);
-    // a spoken question goes as sound to the model that hears and answers aloud, when one is chosen
+    let picture = picture == Some(true);
+    let (role, png) = answer_role(
+        &state.shelf.routes().read().unwrap(),
+        speak,
+        picture,
+        || crate::sheets::last_picture(&horse_core::sheets::root(), &state.conversation),
+    );
+    let picture = png.is_some();
+    // a spoken question goes as sound to the model that hears and answers aloud, when one
+    // is chosen (one about the picture goes to the model that reads pictures)
     let heard = (speak == Some(true))
         .then(|| state.heard.lock().unwrap().take())
-        .flatten();
+        .flatten()
+        .filter(|_| !picture);
     let v2v = heard.and_then(|h| Some((h, voice_to_voice(&state.shelf.routes().read().unwrap())?)));
     let model = match &v2v {
         Some((_, id)) => id.clone(),
@@ -213,7 +241,11 @@ fn ask(
         (Some((sound, id)), Some(voice)) => {
             crate::speaking::realtime(app2, voice, sound, id, answered)
         }
-        _ => ask::ask(port, &key, role, messages, answered),
+        _ => {
+            let system = (speak == Some(true)).then_some(ask::SPOKEN);
+            let body = ask::body(role, messages, system, png.as_deref());
+            ask::send(port, &key, body, answered)
+        }
     };
     *state.asking.lock().unwrap() = Some(asking);
     Ok(model)
@@ -683,6 +715,37 @@ mod tests {
             talk_role(&r, None),
             "talk",
             "typed questions use Ask's model"
+        );
+    }
+
+    #[test]
+    fn a_question_about_the_picture_goes_to_the_model_that_reads_pictures() {
+        let mut r = horse_core::gateway::Routes::default();
+        r.aliases.insert("talk".into(), "lfm3-1.7b".into());
+        r.ids = vec!["lfm3-1.7b".into()];
+        let png = || Ok(vec![1, 2, 3]);
+        assert_eq!(answer_role(&r, Some(true), false, png), ("talk", None));
+        assert_eq!(
+            answer_role(&r, Some(true), true, png),
+            ("talk", None),
+            "with no model that reads pictures, it still answers, from the words"
+        );
+        r.aliases.insert("see".into(), "gemma-gone".into());
+        assert_eq!(
+            answer_role(&r, None, true, png),
+            ("talk", None),
+            "its model was deleted"
+        );
+        r.ids.push("gemma-gone".into());
+        assert_eq!(
+            answer_role(&r, Some(true), true, png),
+            ("see", Some(vec![1, 2, 3]))
+        );
+        assert_eq!(answer_role(&r, None, false, png), ("talk", None));
+        assert_eq!(
+            answer_role(&r, None, true, || Err("That picture is gone".into())),
+            ("talk", None),
+            "a picture that is gone still gets the question answered"
         );
     }
 

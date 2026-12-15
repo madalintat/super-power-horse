@@ -429,3 +429,16 @@ test('every screen of the full app says what the machine is doing, and the horse
   await page.waitForFunction(() => document.querySelector('.doing-now').textContent === 'Ready, minicpm5 in memory');
   assert.equal(await page.locator('.mark svg').getAttribute('class'), 'horse rest');
 });
+
+test('a conversation with pictures in it shows every turn, each picture where it was drawn', async () => {
+  const talk = { id: 'p', kind: 'draw', title: 'Draw me a picture of a horse.', created: now, prompt: 'Draw me a picture of a horse.', seed: 5, model: 'gemma-4-e2b', took_ms: 3000,
+    turns: [['user', 'Draw me a picture of a horse.'], ['picture', 'picture.png'], ['user', 'What do you think about it?'], ['assistant', 'A calm brown horse.'], ['user', 'And a cat.'], ['picture', 'picture-2.png']],
+    text: '', files: ['picture.png', 'picture-2.png'] };
+  const page = await open({ sheets: [talk, ...SHEETS] });
+  await page.waitForFunction(() => document.querySelectorAll('.sheet figure.picture img[src^="data:"]').length === 2);
+  assert.deepEqual(await page.locator('.sheet .q').allInnerTexts(), ['Draw me a picture of a horse.', 'What do you think about it?', 'And a cat.']);
+  assert.equal(await page.locator('.sheet .a').innerText(), 'A calm brown horse.');
+  const asked = (await calls(page, 'sheet_file')).map(c => c[1].name);
+  assert.ok(asked.includes('picture.png') && asked.includes('picture-2.png'), asked.join());
+  assert.match(await page.locator('.facts').innerText(), /gemma-4-e2b/);
+});

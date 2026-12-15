@@ -167,6 +167,14 @@ pub fn update(root: &Path, id: &str, sheet: &Sheet) -> io::Result<()> {
     std::fs::rename(tmp, dir.join(RECORD))
 }
 
+/// Adds a new file to sheet `id` (a picture drawn later in its conversation); never over one there.
+pub fn add_file(root: &Path, id: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !plain(name) || name == RECORD {
+        return Err(invalid("A sheet's file needs a plain name."));
+    }
+    create_new(&folder(root, id)?.join(name), bytes)
+}
+
 /// Every sheet, newest first.
 /// shortcut: a directory scan each time, move to an index if listing gets slow past thousands of sheets.
 pub fn list(root: &Path) -> Vec<Sheet> {

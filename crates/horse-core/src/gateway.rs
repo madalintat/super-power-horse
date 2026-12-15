@@ -760,6 +760,30 @@ mod tests {
     }
 
     #[test]
+    fn a_spoken_question_about_a_picture_reaches_the_seeing_model_intact() {
+        let (g, up) = start_pair();
+        {
+            let mut r = g.routes.write().unwrap();
+            r.aliases.insert("see".into(), "gemma-4-e2b".into());
+            r.ids.push("gemma-4-e2b".into());
+        }
+        let asked = vec![
+            ("user".to_string(), "Draw a horse.".to_string()),
+            ("assistant".to_string(), "I drew it.".to_string()),
+            ("user".to_string(), "What is in it?".to_string()),
+        ];
+        let body = crate::ask::body("see", asked, Some(crate::ask::SPOKEN), Some(b"png"));
+        assert_eq!(post(&g, Some(&g.key), &body.to_string()).status, 200);
+        let got = up.last_body();
+        assert_eq!(got["model"], "gemma-4-e2b");
+        assert_eq!(
+            got["messages"], body["messages"],
+            "system and picture as sent"
+        );
+        assert!(got.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
     fn talk_keeps_thinking() {
         let (g, up) = start_pair();
         post(&g, Some(&g.key), CHAT);
