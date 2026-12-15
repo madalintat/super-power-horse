@@ -196,9 +196,13 @@ fn draw_one(
 }
 
 /// Draws a picture of `prompt`; its progress comes on `on`. One at a time.
+/// The picture joins the conversation's sheet, after `asked` (what the person
+/// said or typed, the prompt when not given); `fresh` starts a new conversation.
 #[tauri::command]
 pub fn draw(
     prompt: String,
+    asked: Option<String>,
+    fresh: Option<bool>,
     on: tauri::ipc::Channel<Piece>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -212,24 +216,24 @@ pub fn draw(
         }
         *d = Some(stop.clone());
     }
-    // a picture said aloud ends the spoken conversation: it never listens over a drawing
-    let listening = shared.listening.lock().unwrap().is_some();
-    shared.echo.lock().unwrap().settle(listening, false);
+    if fresh == Some(true) {
+        *shared.conversation.lock().unwrap() = None;
+        drop(shared.realtime.lock().unwrap().take());
+    }
     shared.busy.fetch_add(1, Ordering::SeqCst);
     let a2 = app.clone();
-    let (described, started) = (prompt.clone(), std::time::Instant::now());
+    let (described, started) = (asked.unwrap_or(prompt.clone()), std::time::Instant::now());
     let on = Box::new(move |p: Piece| {
         // the sheet keeps its own copy; the one in Pictures is the user's to move or delete
         if let Piece::Done { path, .. } = &p {
             match std::fs::read(path) {
-                Ok(png) => {
-                    let sheet = crate::sheets::finished(
-                        horse_core::sheets::Kind::Draw,
-                        &described,
-                        started,
-                    );
-                    crate::sheets::keep(&sheet, &[("picture.png", &png)]);
-                }
+                Ok(png) => crate::sheets::keep_picture(
+                    &horse_core::sheets::root(),
+                    &a2.state::<Shared>().conversation,
+                    &described,
+                    &png,
+                    started,
+                ),
                 Err(e) => eprintln!("Could not keep the sheet: {e}"),
             }
         }

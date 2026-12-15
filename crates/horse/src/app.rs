@@ -113,6 +113,21 @@ fn talk_role(r: &horse_core::gateway::Routes, speak: Option<bool>) -> &'static s
     }
 }
 
+/// Which model answers: the one that reads pictures when the question is about the picture.
+fn answer_role(
+    r: &horse_core::gateway::Routes,
+    speak: Option<bool>,
+    picture: bool,
+) -> Result<&'static str, String> {
+    if !picture {
+        return Ok(talk_role(r, speak));
+    }
+    match r.aliases.get("see").is_some_and(|id| r.ids.contains(id)) {
+        true => Ok("see"),
+        false => Err("No model here reads pictures, so I cannot look at it. Choose one for Reads pictures in Models.".into()),
+    }
+}
+
 /// The model chosen to hear and answer aloud, while it is here.
 pub(crate) fn voice_to_voice(r: &horse_core::gateway::Routes) -> Option<String> {
     r.aliases
@@ -123,12 +138,15 @@ pub(crate) fn voice_to_voice(r: &horse_core::gateway::Routes) -> Option<String> 
 
 /// Asks the everyday model; the answer comes back piece by piece on `on`,
 /// and is also said out loud as it comes when `speak` is set, with what the voice does on `voice`.
+/// With `picture` the question is about the conversation's newest picture: it goes
+/// with the picture to the model that reads pictures.
 /// Returns the id of the model that answers.
 #[tauri::command]
 fn ask(
     messages: Vec<(String, String)>,
     on: Channel<Piece>,
     speak: Option<bool>,
+    picture: Option<bool>,
     voice: Channel<crate::speaking::Said>,
     state: State<Shared>,
     app: AppHandle,
@@ -136,11 +154,21 @@ fn ask(
     if !matches!(*state.status.lock().unwrap(), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    let role = talk_role(&state.shelf.routes().read().unwrap(), speak);
-    // a spoken question goes as sound to the model that hears and answers aloud, when one is chosen
+    let picture = picture == Some(true);
+    let role = answer_role(&state.shelf.routes().read().unwrap(), speak, picture)?;
+    let png = match picture {
+        true => Some(crate::sheets::last_picture(
+            &horse_core::sheets::root(),
+            &state.conversation,
+        )?),
+        false => None,
+    };
+    // a spoken question goes as sound to the model that hears and answers aloud, when one
+    // is chosen (one about the picture goes to the model that reads pictures)
     let heard = (speak == Some(true))
         .then(|| state.heard.lock().unwrap().take())
-        .flatten();
+        .flatten()
+        .filter(|_| !picture);
     let v2v = heard.and_then(|h| Some((h, voice_to_voice(&state.shelf.routes().read().unwrap())?)));
     let model = match &v2v {
         Some((_, id)) => id.clone(),
@@ -211,7 +239,11 @@ fn ask(
         (Some((sound, id)), Some(voice)) => {
             crate::speaking::realtime(app2, voice, sound, id, answered)
         }
-        _ => ask::ask(port, &key, role, messages, answered),
+        _ => {
+            let system = (speak == Some(true)).then_some(ask::SPOKEN);
+            let body = ask::body(role, messages, system, png.as_deref());
+            ask::send(port, &key, body, answered)
+        }
     };
     *state.asking.lock().unwrap() = Some(asking);
     Ok(model)
@@ -680,6 +712,25 @@ mod tests {
             "talk",
             "typed questions use Ask's model"
         );
+    }
+
+    #[test]
+    fn a_question_about_the_picture_goes_to_the_model_that_reads_pictures() {
+        let mut r = horse_core::gateway::Routes::default();
+        r.aliases.insert("talk".into(), "lfm3-1.7b".into());
+        r.ids = vec!["lfm3-1.7b".into()];
+        assert_eq!(answer_role(&r, Some(true), false), Ok("talk"));
+        let none = answer_role(&r, Some(true), true).unwrap_err();
+        assert!(none.contains("reads pictures"), "said plainly: {none}");
+        r.aliases.insert("see".into(), "gemma-gone".into());
+        assert!(
+            answer_role(&r, None, true).is_err(),
+            "its model was deleted"
+        );
+        r.ids.push("gemma-gone".into());
+        assert_eq!(answer_role(&r, Some(true), true), Ok("see"));
+        assert_eq!(answer_role(&r, None, true), Ok("see"));
+        assert_eq!(answer_role(&r, None, false), Ok("talk"));
     }
 
     #[test]
