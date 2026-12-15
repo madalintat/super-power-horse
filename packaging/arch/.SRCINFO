@@ -1,0 +1,32 @@
+pkgbase = super-power-horse
+	pkgdesc = Every kind of AI, running on your own computer: talk, draw, listen, read aloud
+	pkgver = 0.9.0
+	pkgrel = 1
+	url = https://github.com/madalintat/super-power-horse
+	install = super-power-horse.install
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = git
+	depends = webkit2gtk-4.1
+	depends = gtk3
+	depends = gtk-layer-shell
+	depends = libayatana-appindicator
+	depends = cairo
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = pango
+	depends = libsoup3
+	depends = openssl
+	depends = gcc-libs
+	depends = glibc
+	optdepends = ffmpeg: recordings and videos into words
+	optdepends = pipewire: Read aloud and Talk (pw-play)
+	optdepends = xdg-utils: open pictures and folders
+	optdepends = nvidia-utils: find an NVIDIA graphics card
+	optdepends = omarchy: the horse in the Omarchy bar (see the install message)
+	options = !lto
+	source = super-power-horse::git+https://github.com/madalintat/super-power-horse.git#tag=v0.9.0
+	sha256sums = SKIP
+
+pkgname = super-power-horse

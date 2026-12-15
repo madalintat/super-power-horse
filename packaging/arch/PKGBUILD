@@ -28,7 +28,8 @@ prepare() {
 build() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p horse
+  # custom-protocol: the release build, as `cargo tauri build` makes it
+  cargo build --frozen --release -p horse --features tauri/custom-protocol
 }
 
 check() {

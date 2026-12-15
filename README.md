@@ -232,7 +232,7 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 249 tests, no network, no GPU needed
+cargo test --workspace                          # 250 tests, no network, no GPU needed
 (cd ui/test && npm install && npm test)         # the dropdown and full app pages, 100 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
