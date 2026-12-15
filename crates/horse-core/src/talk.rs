@@ -51,6 +51,11 @@ const LAST: usize = 8 * 16000;
 /// Speech over the app's voice for this long (96 ms) is the person cutting in.
 /// At 64 ms, what the echo canceller leaves of the voice set it off by itself.
 const CUT_IN: usize = 3;
+/// How loud, of full scale, speech over the voice must be to count: the leaks seen
+/// reached 0.18, a person cutting in 0.3 to 1.
+// shortcut: fixed, so a soft speaker or a quiet microphone must speak up or press the
+// microphone; measure what the canceller leaves of the voice if that bites
+const CUT_IN_LOUD: f32 = 0.25;
 /// The question cut in over the voice is kept from this long (0.5 s) before the cut.
 const BEFORE_CUT: usize = 8000;
 
@@ -176,8 +181,11 @@ impl<'a> Turn<'a> {
             let judge = self.judge.as_mut().expect("judged");
             let p = judge.speech(&self.audio[self.audio.len() - CHUNK..]);
             if self.voice {
-                // while the app speaks only the person cutting in counts, not a pause or the quiet
-                self.over = if p >= 0.5 { self.over + 1 } else { 0 };
+                // while the app speaks only the person cutting in counts, not a pause or the quiet,
+                // and only loud: the start of an answer can leak through the echo canceller as speech
+                let chunk = &self.audio[self.audio.len() - CHUNK..];
+                let loud = chunk.iter().any(|x| x.abs() >= CUT_IN_LOUD);
+                self.over = if p >= 0.5 && loud { self.over + 1 } else { 0 };
                 if self.over < CUT_IN {
                     continue;
                 }
@@ -645,7 +653,7 @@ mod tests {
     #[test]
     fn speaking_over_the_voice_cuts_in_within_a_tenth_of_a_second() {
         // the voice plays (its echo taken out, so quiet here); at 2 s the person speaks
-        let s = [tone(2.0, 0.0005), tone(1.5, 0.2), tone(1.0, 0.0005)].concat();
+        let s = [tone(2.0, 0.0005), tone(1.5, 0.5), tone(1.0, 0.0005)].concat();
         let mut j = Fake {
             finished: 0.9,
             asked: 0,
@@ -665,9 +673,9 @@ mod tests {
         // "Sorry," over the voice, half a second's breath, then the question
         let s = [
             tone(2.0, 0.0005),
-            tone(0.5, 0.2),
+            tone(0.5, 0.5),
             tone(0.5, 0.0005),
-            tone(1.5, 0.2),
+            tone(1.5, 0.5),
             tone(2.0, 0.0005),
         ]
         .concat();
@@ -683,6 +691,18 @@ mod tests {
             "over at {} s, not at the breath",
             seen[1].1
         );
+    }
+
+    #[test]
+    fn what_the_echo_canceller_leaves_of_the_voice_never_cuts_in() {
+        // the start of an answer leaks through, softer than a person, though it is speech
+        let s = [tone(1.0, 0.0005), tone(2.0, 0.15), tone(1.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let seen = run_over_voice(&s, 10.0, &mut j);
+        assert!(seen.iter().all(|(h, _)| *h != Heard::CutIn), "{seen:?}");
     }
 
     #[test]
