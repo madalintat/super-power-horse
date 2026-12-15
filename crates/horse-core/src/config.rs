@@ -24,6 +24,9 @@ pub struct Config {
     /// Which of the voice's speakers; the voice's own default when none.
     #[serde(default)]
     pub speaker: Option<String>,
+    /// Models taken off the list: their files stay, the engine leaves them out.
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 fn default_port() -> u16 {
@@ -65,6 +68,7 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 preset: default_preset(),
                 voice: None,
                 speaker: None,
+                hidden: vec![],
             };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -131,6 +135,20 @@ pub fn use_models_dir_at(path: &Path, dir: &Path) -> Result<(), String> {
 
 pub fn use_models_dir(dir: &Path) -> Result<(), String> {
     use_models_dir_at(&config_path(), dir)
+}
+
+/// Takes model `id` off the list (`listed` false), or puts it back.
+pub fn list_at(path: &Path, id: &str, listed: bool) -> Result<(), String> {
+    update_at(path, |c| {
+        c.hidden.retain(|h| h != id);
+        if !listed {
+            c.hidden.push(id.to_string());
+        }
+    })
+}
+
+pub fn list(id: &str, listed: bool) -> Result<(), String> {
+    list_at(&config_path(), id, listed)
 }
 
 pub fn choose(role: &str, id: &str) -> Result<(), String> {
@@ -252,6 +270,22 @@ mod tests {
         assert_eq!(c.aliases.unwrap()["talk-spoken"], "lfm3-1.7b");
         choose_voice_at(&p, "Kokoro-82M-F32", None).unwrap();
         assert_eq!(load_or_create_at(&p).unwrap().speaker, None);
+    }
+
+    #[test]
+    fn a_model_taken_off_the_list_stays_off_until_put_back() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        std::fs::write(&p, r#"{"key": "horse-old"}"#).unwrap();
+        assert!(load_or_create_at(&p).unwrap().hidden.is_empty());
+        list_at(&p, "huge-400b", false).unwrap();
+        list_at(&p, "huge-400b", false).unwrap();
+        list_at(&p, "lfm3", false).unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!(c.hidden, vec!["huge-400b", "lfm3"]);
+        assert_eq!(c.key, "horse-old");
+        list_at(&p, "huge-400b", true).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().hidden, vec!["lfm3"]);
     }
 
     #[test]

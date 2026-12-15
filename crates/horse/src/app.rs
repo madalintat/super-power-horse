@@ -536,6 +536,8 @@ fn run_with(open: bool, sheets: bool) {
             crate::shelf::use_for,
             crate::shelf::roles,
             crate::shelf::use_voice,
+            crate::shelf::list_model,
+            crate::shelf::hidden_models,
             crate::shelf::copy_voice,
             crate::speaking::hear_voice,
             crate::shelf::search,
