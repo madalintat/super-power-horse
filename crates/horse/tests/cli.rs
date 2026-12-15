@@ -52,3 +52,16 @@ fn tempfile_dir() -> std::path::PathBuf {
     std::fs::write(d.join("super-power-horse.pid"), "999999999").unwrap();
     d
 }
+
+#[test]
+fn version_prints_the_package_version() {
+    let out = Command::new(env!("CARGO_BIN_EXE_horse"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("horse {}", env!("CARGO_PKG_VERSION"))
+    );
+}

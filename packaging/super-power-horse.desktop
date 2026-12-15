@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Super Power Horse
+GenericName=Local AI
+Comment=Every kind of AI, running on your own computer
+Exec=horse
+Icon=super-power-horse
+Terminal=false
+Categories=Utility;
+Keywords=AI;LLM;llama;chat;speech;
+StartupNotify=false
+Actions=open;
+
+[Desktop Action open]
+Name=All sheets
+Exec=horse open
