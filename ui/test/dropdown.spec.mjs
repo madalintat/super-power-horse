@@ -7,7 +7,8 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 
 const ROOT = path.resolve(import.meta.dirname, '../dropdown');
-const SHOTS = path.resolve(import.meta.dirname, '../../docs/design/screens');
+// screenshots go to a scratch folder; SHOTS_TO_DOCS=1 refreshes the committed ones in docs/design/screens
+const SHOTS = path.resolve(import.meta.dirname, process.env.SHOTS_TO_DOCS === '1' ? '../../docs/design/screens' : 'shots');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 let server, browser, url;
 
@@ -576,6 +577,25 @@ test('done: the picture, saved, with Open and Again', async () => {
   assert.equal((await calls(page, 'draw'))[1][1].prompt, 'a red fox asleep in the snow');
 });
 
+test('only the last 3 pictures stay pictures; older ones are a line that opens the saved file', async () => {
+  const page = await drawing('picture 1');
+  const png = await PNG(page);
+  for (let i = 1; i <= 5; i++) {
+    if (i > 1) { await page.fill('#q', `picture ${i}`); await page.press('#q', 'Enter'); }
+    await page.waitForFunction(k => window.__calls.filter(c => c[0] === 'draw').length === k, i);
+    await page.evaluate(([p, k]) => window.__ch.draw.onmessage({ kind: 'Done', path: `/p/${k}.png`, image: p }), [png, i]);
+    await page.waitForSelector('.card[data-state="drawn"]');
+  }
+  // the newest is on the turn, 3 of the 4 above it are still pictures
+  assert.equal(await page.locator('.past .picture img').count(), 3);
+  assert.equal(await page.locator('.past img[src^="data:"]').count(), 3);
+  const old = page.locator('.past .picture-line');
+  assert.equal(await old.count(), 1);
+  assert.match(await old.innerText(), /Picture: picture 1/);
+  await old.locator('button').click();
+  assert.deepEqual((await calls(page, 'open_picture'))[0][1], { path: '/p/1.png' });
+});
+
 test('a picture that fails says why, and Stop stops it', async () => {
   const page = await drawing();
   await page.click('#stop');
@@ -741,6 +761,17 @@ test('a file dropped on the panel is written down', async () => {
   assert.equal((await calls(page, 'listen_file'))[0][1].path, '/home/u/a.ogg');
   assert.equal(await page.locator('.foot .state').innerText(), 'Writing down');
   assert.equal(await page.getAttribute('.pick[data-mode="ask"]', 'aria-pressed'), 'true', 'the choice is left as it was');
+});
+
+test('a dropped file whose name cannot be read says so plainly, and nothing is written down', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.['tauri://drag-drop']);
+  // the desktop hands over a name that is not UTF-8 with its unreadable letters replaced
+  await page.evaluate(() => window.__events['tauri://drag-drop']({ payload: { paths: ['/home/u/caf\uFFFD.wav'] } }));
+  await page.waitForSelector('.foot .state:text("Not written down")');
+  assert.match(await page.locator('.foot .detail').innerText(), /name.*rename it/i);
+  assert.equal((await calls(page, 'listen_file')).length, 0);
 });
 
 test('Stop while writing down asks the app to stop', async () => {

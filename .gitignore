@@ -1,3 +1,5 @@
 target/
 node_modules/
 ui/test/node_modules/
+ui/test/test-results/
+ui/test/shots/

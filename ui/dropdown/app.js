@@ -154,16 +154,34 @@ function archive() {
   old.querySelector('.answer').className = 'a';
   old.querySelector('#hatch')?.remove();
   const fig = old.querySelector('figure'), img = fig.querySelector('img');
-  if (fig.hidden || !img || img.hidden) fig.remove(); else fig.className = 'picture';
+  if (fig.hidden || !img || img.hidden) fig.remove(); else { fig.className = 'picture'; fig.dataset.path = drawing.path || ''; }
   // an answer still being read takes its Stop reading up with it; the new answer starts unread
   if (reading?.btn === aloud) { reading.btn = old.querySelector('.aloud'); setAloud(aloud, false); }
   else setAloud(old.querySelector('.aloud'), false);
   past.append(old);
+  lighten();
   asked.textContent = '';
   answer.textContent = '';
   aloud.hidden = true;
   drawing.clear();
   stick = true;
+}
+
+// only the last 3 pictures stay on the sheet as images (the page may show only PNG data, not
+// files); older ones become a line that opens the saved file
+const KEEP_PICTURES = 3;
+function lighten() {
+  const pics = past.querySelectorAll('figure.picture');
+  for (const fig of [...pics].slice(0, -KEEP_PICTURES)) {
+    const line = document.createElement('p'), open = document.createElement('button');
+    line.className = 'picture-line';
+    line.textContent = `Picture: ${fig.querySelector('img').alt} — `;
+    open.className = 'plain'; open.type = 'button'; open.textContent = 'Open';
+    const path = fig.dataset.path;
+    open.addEventListener('click', () => invoke('open_picture', { path }).catch(e => foot('Not opened', String(e))));
+    line.append(open);
+    fig.replaceWith(line);
+  }
 }
 
 let stick = true;            // follow the newest words, unless the person scrolled up to read
@@ -571,6 +589,8 @@ sheet.addEventListener('click', e => {
 window.__TAURI__.event?.listen('tauri://drag-drop', e => {
   const path = e.payload?.paths?.[0];
   if (!path || card.dataset.state === 'asking' || drawing.active || hearing) return;
+  // a name that is not UTF-8 arrives with its unreadable letters replaced, so that file cannot be found
+  if (path.includes('\uFFFD')) return foot('Not written down', 'This file\'s name has letters that cannot be read. Rename it and drop it again.');
   hear(path);
 });
 
