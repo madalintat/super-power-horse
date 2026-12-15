@@ -12,7 +12,10 @@ REAL_DATA=${XDG_DATA_HOME:-$HOME/.local/share}/super-power-horse; MODELS=$HOME/m
 # the models and their settings as the app finds them, read only
 PRESET=${XDG_CONFIG_HOME:-$HOME/.config}/llama/models.ini; [ -f "$PRESET" ] && PRESET="\"$PRESET\"" || PRESET=null
 mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
-trap 'for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; rm -rf "$T"' EXIT
+trap 'command -v sound_stop > /dev/null && sound_stop; for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; rm -rf "$T"' EXIT
+trap 'exit 1' INT TERM
+# any sound goes to a PipeWire of the check's own with no hardware: the real one is never touched
+. "$(dirname "$0")/private-sound.sh"
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
 mkdir -p "$T/config/super-power-horse" "$T/data/super-power-horse/engines" "$T/home" "$T/bin"
 printf '{"gateway_port": %d, "key": "horse-check", "models_dir": "%s", "preset": %s, "aliases": {"talk": "%s"}}' \
