@@ -3,8 +3,9 @@
 import { HORSE, HORSE_VIEWBOX, STILL } from '../horse.js';
 import { render } from '../markdown.js';
 import { trace } from '../trace.js';
+import { setupRoles } from '../roles.js';
 
-const { invoke } = window.__TAURI__.core;
+const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const stack = $('.stack'), body = $('.sheet .body'), facts = $('.facts');
@@ -167,8 +168,17 @@ function fitBar(canvas, part) {
   x.strokeRect(0.5, 4.5, w - 1, h - 9);
 }
 const ROLE = { talk: 'Ask', quick: 'Quick', 'talk-careful': 'Careful', see: 'Pictures' };
+const said = $('.said');
+const SAID = { Waiting: 'Getting the voice ready', Speaking: 'Speaking a short sample', Done: '' };
+const roles = setupRoles({
+  list: $('#roles-app'), invoke, Channel,
+  tell: e => { said.textContent = String(e); },
+  onChange: () => computer(),
+  onSaid: ev => { said.textContent = SAID[ev.kind] ?? ev.text; },
+});
 async function computer() {
   document.body.dataset.view = 'computer';
+  roles.refresh();
   const [m, models] = await Promise.all([invoke('this_computer'), invoke('models').catch(() => [])]);
   const vram = Math.max(0, ...m.cards.map(c => c.vram));
   const big = (label, n, unit, detail = '') => el('div', {}, el('small', { textContent: label }), el('b', {}, n, el('span', { textContent: unit })), el('p', { textContent: detail }));

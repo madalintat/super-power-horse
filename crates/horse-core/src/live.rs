@@ -17,6 +17,8 @@ pub struct Model {
     pub state: State,
     /// What it takes in besides text: "image", "audio".
     pub inputs: Vec<String>,
+    /// What it gives back: "text", "audio".
+    pub outputs: Vec<String>,
     pub context: u32,
 }
 
@@ -48,6 +50,13 @@ pub fn parse_list(text: &str) -> Result<Vec<Model>, String> {
                     .flatten()
                     .filter_map(|i| i.as_str())
                     .filter(|i| *i != "text")
+                    .map(String::from)
+                    .collect(),
+                outputs: m["architecture"]["output_modalities"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| i.as_str())
                     .map(String::from)
                     .collect(),
                 context: m["context_length"].as_u64().unwrap_or(0) as u32,
@@ -141,25 +150,31 @@ mod tests {
 
     const LIST: &str = r#"{"data":[
       {"id":"lfm3-1.7b","status":{"value":"loaded"},"architecture":{"input_modalities":["text"]},"context_length":32768},
-      {"id":"gemma-4-26b-a4b","status":{"value":"unloaded","args":["x"]},"architecture":{"input_modalities":["text","image"]},"context_length":131072},
+      {"id":"gemma-4-26b-a4b","status":{"value":"unloaded","args":["x"]},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"context_length":131072},
+      {"id":"omni","status":{"value":"unloaded"},"architecture":{"input_modalities":["text","image","audio"],"output_modalities":["text","audio"]}},
       {"id":"odd","status":{"value":"loading"}}]}"#;
 
     #[test]
     fn reads_the_router_list() {
         let m = parse_list(LIST).unwrap();
-        assert_eq!(m.len(), 3);
+        assert_eq!(m.len(), 4);
         assert_eq!(
             m[0],
             Model {
                 id: "lfm3-1.7b".into(),
                 state: State::Loaded,
                 inputs: vec![],
+                outputs: vec![],
                 context: 32768
             }
         );
         assert_eq!(m[1].inputs, vec!["image".to_string()]);
         assert_eq!(m[1].state, State::Unloaded);
-        assert_eq!(m[2].state, State::Loading(0.0));
+        assert_eq!(
+            (m[2].inputs.join(","), m[2].outputs.join(",")),
+            ("image,audio".into(), "text,audio".into())
+        );
+        assert_eq!(m[3].state, State::Loading(0.0));
         assert!(parse_list("not json").is_err());
     }
 
@@ -227,7 +242,7 @@ mod tests {
     #[test]
     fn list_and_unload_talk_to_the_router() {
         let (port, asked) = fake(LIST);
-        assert_eq!(list(port, "k").unwrap().len(), 3);
+        assert_eq!(list(port, "k").unwrap().len(), 4);
         assert!(asked.recv().unwrap().starts_with("GET /models "));
         let (port, asked) = fake(r#"{"success":true}"#);
         unload(port, "k", "x").unwrap();

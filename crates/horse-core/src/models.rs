@@ -94,6 +94,12 @@ pub fn import(
         {
             continue;
         }
+        // a voice model only says text aloud: it is Speak's, never a talk model
+        let mmproj = s.mmproj_path.as_deref().map(Path::new);
+        let can = crate::roles::from_files(&path, mmproj);
+        if can.voice && !can.talk && !can.listen {
+            continue;
+        }
         if models.iter().all(|m| m.id != s.id) {
             models.push(LocalModel {
                 id: s.id,
@@ -270,6 +276,49 @@ mod tests {
         assert_eq!(a["talk-careful"], "Qwen3.6-35B-A3B-UD-IQ4_XS");
         assert_eq!(a["see"], "Qwen3.6-35B-A3B-UD-IQ4_XS");
         assert_eq!(a["quick"], "LFM3-1.7B-Q8_0");
+    }
+
+    #[test]
+    fn a_voice_model_in_the_models_folder_is_not_a_talk_model() {
+        use crate::gguf::tests::{kv_str, kv_u32, projector};
+        // ZONOS3 Mini, outside voices/: its model file reads like a text model
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("ZONOS3-Mini-GGUF");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Vec::new();
+        h.extend_from_slice(b"GGUF");
+        h.extend_from_slice(&3u32.to_le_bytes());
+        h.extend_from_slice(&0u64.to_le_bytes());
+        h.extend_from_slice(&5u64.to_le_bytes());
+        kv_str(&mut h, "general.architecture", "zonos3");
+        kv_u32(&mut h, "zonos3.block_count", 24);
+        kv_u32(&mut h, "zonos3.context_length", 4096);
+        kv_u32(&mut h, "zonos3.attention.head_count_kv", 8);
+        kv_u32(&mut h, "zonos3.attention.key_length", 128);
+        let model = dir.join("ZONOS3-Mini-Q8_0.gguf");
+        std::fs::write(&model, h).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&model)
+            .unwrap()
+            .set_len(200_000_000)
+            .unwrap();
+        std::fs::write(
+            dir.join("mmproj-ZONOS3-Mini-F32.gguf"),
+            projector(
+                &[
+                    ("general.architecture", Some("clip")),
+                    ("clip.has_audio_encoder", None),
+                    ("clip.audio.projector_type", Some("zonos3_spkenc")),
+                    ("clip.has_gen_audio_encoder", None),
+                ],
+                &[],
+            ),
+        )
+        .unwrap();
+        assert!(crate::gguf::read_info(&model).is_some());
+        let (m, _) = import(None, d.path(), &|p| p.exists());
+        assert!(m.is_empty(), "{m:?}");
     }
 
     #[test]

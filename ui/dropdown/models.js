@@ -1,5 +1,6 @@
 // The models view: what is on this computer and on the card, live, and getting more.
 // Everything from the app or the internet goes on the page as text.
+import { setupRoles } from './roles.js';
 
 const ROLE = { talk: 'Ask', 'talk-careful': 'Careful', quick: 'Quick', see: 'Pictures' };
 const FIT = { Fast: 'Fast on your card', Slower: 'Slower, from memory', TooBig: 'Too big for this computer' };
@@ -25,6 +26,23 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
   let mode = 'mine';
 
   const tell = e => foot('Not done', String(e));
+
+  /* the roles, first in the list: which model does each job */
+  const tasksItem = el('li', 'tasks-item'), tasks = el('ul', 'tasks');
+  tasks.id = 'roles';
+  tasks.setAttribute('aria-label', 'Roles');
+  tasksItem.append(el('h3', 'tasks-title', 'Roles'), tasks);
+  const roles = setupRoles({
+    list: tasks, invoke, Channel, tell,
+    onChange: () => invoke('models').then(m => { mine = m || []; if (mode === 'mine') draw(); }, tell),
+    onSaid: ev => {
+      busy('sample', ev.kind === 'Speaking' || ev.kind === 'Waiting');
+      if (ev.kind === 'Waiting') foot('Getting the voice ready', ev.text);
+      else if (ev.kind === 'Speaking') foot('Speaking', 'A short sample of the voice');
+      else if (ev.kind === 'Done') foot('Ready', '');
+      else foot('Not said', ev.text);
+    },
+  });
 
   /* your models */
   function liveText(st) {
@@ -55,6 +73,7 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
           mine.forEach(x => { x.roles = x.roles.filter(r => r !== 'talk'); });
           m.roles.unshift('talk');
           draw();
+          roles.refresh();
         }, tell)));
       }
       acts.append(m.state.kind === 'Unloaded'
@@ -172,11 +191,12 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
     card.dataset.shelf = mode;
     title.textContent = mode === 'mine' ? 'Models' : 'Get more';
     more.textContent = mode === 'mine' ? 'Get more' : 'Your models';
-    if (mode === 'mine') rows.replaceChildren(...mine.map(mineRow));
+    if (mode === 'mine') rows.replaceChildren(tasksItem, ...mine.map(mineRow));
     else if (found.length) rows.replaceChildren(...found.map(foundRow));
   }
 
   async function refresh() {
+    roles.refresh();
     try { mine = await invoke('models') || []; } catch (e) { tell(e); }
     busy('load', mine.some(x => x.state.kind === 'Loading'));
     const on = new Channel();

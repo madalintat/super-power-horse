@@ -43,14 +43,31 @@ const MODELS = [
   { id: 'Huge-400B', size: 200 * 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 0 },
 ];
 
+const ROLES = {
+  roles: [
+    { role: 'talk', current: 'MiniCPM5-15B-A2.5B-Q4_K_M', speaker: null, choices: [
+      { id: 'LFM3-1.7B-Q8_0', size: 1.8 * 2 ** 30, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null },
+      { id: 'MiniCPM5-15B-A2.5B-Q4_K_M', size: 9.1 * 2 ** 30, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'listen', current: 'cohere-transcribe-2.0-nano-Q8_0', speaker: null, choices: [] },
+    { role: 'voice', current: 'pocket-tts-en', speaker: 'alba', choices: [
+      { id: 'pocket-tts-en', size: 203 * 2 ** 20, fit: 'Runs on the processor', folder: 'pocket-tts', speakers: ['alba', 'jean'], default_speaker: null }] },
+    { role: 'voice-to-voice', current: null, speaker: null, choices: [
+      { id: 'LFM3-Omni-2B-Q4_K_M', size: 1.5 * 2 ** 30, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null }] },
+  ],
+  tried: [],
+};
+
 async function open(over = {}) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 760 } });
   page.on('dialog', d => { page.__dialog = true; d.dismiss(); });
   await page.addInitScript(s => {
     window.__calls = [];
     let sheets = s.sheets;
-    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+    class Channel { constructor() { this.onmessage = () => {}; } }
+    window.__TAURI__ = { core: { Channel, invoke: async (cmd, args) => {
       window.__calls.push([cmd, args]);
+      if (cmd === 'roles') return window.__roles ?? s.roles;
+      if (cmd === 'hear_voice') { window.__hear = args.on; return null; }
       if (cmd === 'list_sheets') return window.__more ? [...window.__more, ...sheets] : sheets;
       if (cmd === 'sheet_file') return s.png;
       if (cmd === 'delete_sheet') { sheets = sheets.filter(x => x.id !== args.id); return null; }
@@ -58,7 +75,7 @@ async function open(over = {}) {
       if (cmd === 'models') return s.models;
       return null;
     } } };
-  }, { sheets: SHEETS, computer: COMPUTER, models: MODELS, png: PNG, ...over });
+  }, { sheets: SHEETS, computer: COMPUTER, models: MODELS, png: PNG, roles: ROLES, ...over });
   await page.goto(url);
   await page.waitForSelector('.stack [role="option"], .empty:not([hidden])');
   return page;
@@ -179,4 +196,25 @@ test('This computer: the card, memory, processor and how each model fits', async
   await page.screenshot({ path: `${SHOTS}/app-computer.png` });
   await page.locator('.stack [role="option"]').first().click();
   assert.ok(await page.locator('.sheet').isVisible());
+});
+
+test('This computer has the same roles: change one, hear a voice', async () => {
+  const page = await open();
+  await page.click('#computer');
+  await page.waitForSelector('#roles-app .task');
+  assert.deepEqual(await page.locator('#roles-app .task .top .name').allInnerTexts(),
+    ['Answers what you type', 'Writes down speech', 'Reads aloud', 'Hears and answers aloud']);
+  assert.equal(await page.locator('.task[data-role="voice"] .now').innerText(), 'pocket-tts, Alba');
+  assert.match(await page.locator('.task[data-role="voice-to-voice"]').innerText(), /Other apps use it through the address. Talk does not use it yet./);
+  await page.locator('.task[data-role="talk"] button:text("Change")').click();
+  await page.evaluate(r => { r.roles[0].current = 'LFM3-1.7B-Q8_0'; window.__roles = r; }, structuredClone(ROLES));
+  await page.locator('.task[data-role="talk"] .option[data-id="LFM3-1.7B-Q8_0"]').click();
+  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk', id: 'LFM3-1.7B-Q8_0' });
+  await page.waitForSelector('.task[data-role="talk"] .now:text("LFM3-1.7B-Q8_0")');
+  await page.locator('.task[data-role="voice"] button:text("Change")').click();
+  await page.locator('.task[data-role="voice"] button:text("Hear it")').click();
+  assert.deepEqual((await calls(page, 'hear_voice'))[0][1].speaker, 'alba');
+  await page.evaluate(() => window.__hear.onmessage({ kind: 'Speaking' }));
+  await page.waitForSelector('.said:text("Speaking a short sample")');
+  await page.screenshot({ path: `${SHOTS}/app-computer-roles.png`, fullPage: true });
 });

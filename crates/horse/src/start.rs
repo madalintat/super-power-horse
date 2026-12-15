@@ -79,6 +79,10 @@ pub fn bring_up(
         upstream_key: engine.key.clone(),
         tts: bin.with_file_name("llama-tts"),
         models_dir: cfg.models_dir.clone(),
+        voice: cfg
+            .voice
+            .as_deref()
+            .and_then(|id| horse_core::voices::chosen(&cfg.models_dir, id, cfg.speaker.as_deref())),
     };
     Ok((engine, list))
 }

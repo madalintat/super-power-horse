@@ -106,7 +106,20 @@ fn ask(
     if !matches!(*state.status.lock().unwrap(), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    let model = state.shelf.resolve("talk")?;
+    // a spoken conversation uses Talk's own model when one is chosen
+    let has_own = state
+        .shelf
+        .routes()
+        .read()
+        .unwrap()
+        .aliases
+        .contains_key("talk-spoken");
+    let role = if speak == Some(true) && has_own {
+        "talk-spoken"
+    } else {
+        "talk"
+    };
+    let model = state.shelf.resolve(role)?;
     let (port, key) = {
         let l = state.link.lock().unwrap();
         (l.port, l.key.clone())
@@ -123,7 +136,7 @@ fn ask(
     let mut words = String::new();
     let mut speaker =
         (speak == Some(true)).then(|| crate::speaking::Speaker::start(app.clone(), voice));
-    let asking = ask::ask(port, &key, "talk", messages, move |p| {
+    let asking = ask::ask(port, &key, role, messages, move |p| {
         if let Piece::Words(w) = &p {
             words.push_str(w);
             if let Some(s) = speaker.as_mut() {
@@ -439,6 +452,10 @@ fn run_with(open: bool, sheets: bool) {
             crate::shelf::load,
             crate::shelf::unload,
             crate::shelf::use_for,
+            crate::shelf::roles,
+            crate::shelf::use_voice,
+            crate::shelf::copy_voice,
+            crate::speaking::hear_voice,
             crate::shelf::search,
             crate::shelf::plan,
             crate::shelf::download,

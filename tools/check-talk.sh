@@ -8,6 +8,9 @@
 # of its answer. The virtual devices are removed after, and Quit leaves no engine.
 # usage: tools/check-talk.sh <horse binary> <screenshot dir>
 # needs piper for the questions (PIPER, PIPER_VOICE as in check-listen.sh)
+# CHECK_VOICE=<folder with a voice's two GGUFs>: copied into a models folder of the
+# check's own and chosen as the voice (CHECK_SPEAKER for its speaker); CHECK_LISTEN
+# chooses the model that writes down speech; CHECK_SHOT names the screenshot.
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2")
 PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
@@ -36,10 +39,13 @@ XDG_RUNTIME_DIR=$REAL pactl list short sources | grep -q "horse_check_mic" || { 
 # the stand-in player keeps each sentence and when it was given; a pw-play found on
 # PATH by the app would be the real speakers, so that one only says it was called
 mkdir -p "$T/bin" "$T/played"
+# the sound comes on standard input ("-") as it is made: the time is taken once the
+# first 4 KB (85 ms at 24 kHz) have come, the first sound a speaker would give
 cat > "$T/bin/keep-sound" <<EOF
 #!/bin/sh
-date +%s.%N >> "$T/played.times"
-cp "\$1" "$T/played/\$(ls "$T/played" | wc -l | xargs printf '%03d').wav"
+f="$T/played/\$(ls "$T/played" | wc -l | xargs printf '%03d').wav"
+if [ "\$1" = - ]; then head -c 4096 > "\$f"; date +%s.%N >> "$T/played.times"; cat >> "\$f"
+else date +%s.%N >> "$T/played.times"; cp "\$1" "\$f"; fi
 EOF
 printf '#!/bin/sh\ntouch "%s/REAL-PLAYER-USED"; exit 1\n' "$T" > "$T/bin/pw-play"
 chmod +x "$T/bin/keep-sound" "$T/bin/pw-play"
@@ -62,7 +68,21 @@ export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_
 unset WAYLAND_DISPLAY DISPLAY
 # its own settings, so it never fights a real horse for the port; a small talk model
 mkdir -p "$T/config/super-power-horse"
-printf '{"gateway_port": %d, "key": "horse-check", "aliases": {"talk": "lfm3-1.7b"}}' $((20000 + $$ % 20000)) > "$T/config/super-power-horse/config.json"
+EXTRA=""
+if [ -n "${CHECK_VOICE:-}" ]; then
+  # a copy, in a models folder of the check's own: the real ~/models is never written
+  mkdir -p "$T/models/voices/$(basename "$CHECK_VOICE")"
+  cp "$CHECK_VOICE"/*.gguf "$T/models/voices/$(basename "$CHECK_VOICE")/"
+  id=$(basename "$(ls "$CHECK_VOICE"/*.gguf | grep -v mmproj | head -1)" .gguf)
+  EXTRA=", \"models_dir\": \"$T/models\", \"voice\": \"$id\""
+  [ -n "${CHECK_SPEAKER:-}" ] && EXTRA="$EXTRA, \"speaker\": \"$CHECK_SPEAKER\""
+  # CHECK_MODEL: a model folder linked in, read only, for CHECK_LISTEN to choose
+  [ -n "${CHECK_MODEL:-}" ] && ln -s "$CHECK_MODEL" "$T/models/"
+fi
+LISTEN=""
+[ -n "${CHECK_LISTEN:-}" ] && LISTEN=", \"listen\": \"$CHECK_LISTEN\""
+printf '{"gateway_port": %d, "key": "horse-check", "aliases": {"talk": "lfm3-1.7b"%s}%s}' $((20000 + $$ % 20000)) "$LISTEN" "$EXTRA" > "$T/config/super-power-horse/config.json"
+echo "settings: $(cat "$T/config/super-power-horse/config.json" | sed "s#$T#\$T#g")"
 export XDG_CONFIG_HOME="$T/config"
 . "$(dirname "$0")/private-data.sh"
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
@@ -84,10 +104,14 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
       sleep 0.5; wired; wait $!
       date +%s.%N > "$T/spoke.$played"
     fi
-    [ -s "$T/played.times" ] && [ ! -e "$T/shot" ] && { grim "$OUT/dropdown-talk-live.png"; touch "$T/shot"; }
+    [ -s "$T/played.times" ] && [ ! -e "$T/shot" ] && { grim "$OUT/${CHECK_SHOT:-dropdown-talk-live}.png"; touch "$T/shot"; }
+    # how the voice was made: the resident voice server, or llama-tts runs
+    for p in $(mine llama-server); do tr "\\0" " " < /proc/$p/cmdline | grep -q -- "/voices/" && echo "$p" >> "$T/voice-server" || true; done
+    for p in $(mine llama-tts); do echo "$p" >> "$T/voice-tts"; done
     [ -n "$(mine horse)" ] || break; sleep 0.2
   done
   grep "selftest: \\(heard\\|said\\|Failed\\)" "$T/horse.log" | sed "s/^selftest: /  /"
+  echo "voice servers: $(sort -u "$T/voice-server" 2>/dev/null | wc -l), llama-tts runs: $(sort -u "$T/voice-tts" 2>/dev/null | wc -l)"
   echo "connected:"; sort -u "$T/wired" | sed "s/^/  /"
   ! grep -v "horse_check" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
   grep -q "pw-record horse_check_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }

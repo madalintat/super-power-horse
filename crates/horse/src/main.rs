@@ -171,7 +171,12 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
         }
     };
     let server = engines::ensure_llama(&machine::detect(), &mut progress)?;
-    let voice = speak::ensure_voice(&cfg.models_dir, &mut progress)?;
+    let voice = horse_core::voices::to_use(
+        &cfg.models_dir,
+        cfg.voice.as_deref(),
+        cfg.speaker.as_deref(),
+        &mut progress,
+    )?;
     if shown != u64::MAX {
         eprintln!();
     }
@@ -182,7 +187,11 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
     let _ = ctrlc::set_handler(move || s2.store(true, std::sync::atomic::Ordering::SeqCst));
     match out {
         Some(file) => speak::synthesize_until(&tts, &voice, text, file, &stop),
-        None => speak::speak(&tts, &voice, text, &speak::player(), &stop),
+        None => {
+            let resident = horse_core::voices::resident(&server, &voice).ok();
+            let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
+            speak::speak(&tts, &voice, at, text, &speak::player(), &stop)
+        }
     }
 }
 

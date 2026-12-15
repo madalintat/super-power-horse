@@ -18,6 +18,12 @@ pub struct Config {
     pub models_dir: PathBuf,
     #[serde(default = "default_preset")]
     pub preset: Option<PathBuf>,
+    /// Speak's voice model (its file name without .gguf); Kokoro when none.
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// Which of the voice's speakers; the voice's own default when none.
+    #[serde(default)]
+    pub speaker: Option<String>,
 }
 
 fn default_port() -> u16 {
@@ -57,6 +63,8 @@ pub fn load_or_create_at(path: &Path) -> Result<Config, String> {
                 aliases: None,
                 models_dir: default_models_dir(),
                 preset: default_preset(),
+                voice: None,
+                speaker: None,
             };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -102,6 +110,18 @@ pub fn choose_at(path: &Path, role: &str, id: &str) -> Result<(), String> {
             .get_or_insert_with(BTreeMap::new)
             .insert(role.to_string(), id.to_string());
     })
+}
+
+/// Remembers Speak's voice, and which of its speakers.
+pub fn choose_voice_at(path: &Path, voice: &str, speaker: Option<&str>) -> Result<(), String> {
+    update_at(path, |c| {
+        c.voice = Some(voice.to_string());
+        c.speaker = speaker.map(String::from);
+    })
+}
+
+pub fn choose_voice(voice: &str, speaker: Option<&str>) -> Result<(), String> {
+    choose_voice_at(&config_path(), voice, speaker)
 }
 
 /// Models are looked for, and downloaded, in `dir` from now on.
@@ -209,6 +229,29 @@ mod tests {
             (back["talk"].as_str(), back["quick"].as_str()),
             ("lfm3-1.7b", "nanbeige-3b")
         );
+    }
+
+    #[test]
+    fn the_voice_and_its_speaker_are_kept_with_the_roles() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        // a settings file from before voices could be chosen
+        std::fs::write(
+            &p,
+            r#"{"key": "horse-old", "aliases": {"talk": "lfm3-1.7b"}}"#,
+        )
+        .unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!((c.voice, c.speaker), (None, None));
+        choose_voice_at(&p, "pocket-tts-en", Some("alba")).unwrap();
+        choose_at(&p, "talk-spoken", "lfm3-1.7b").unwrap();
+        let c = load_or_create_at(&p).unwrap();
+        assert_eq!(c.voice.as_deref(), Some("pocket-tts-en"));
+        assert_eq!(c.speaker.as_deref(), Some("alba"));
+        assert_eq!(c.key, "horse-old");
+        assert_eq!(c.aliases.unwrap()["talk-spoken"], "lfm3-1.7b");
+        choose_voice_at(&p, "Kokoro-82M-F32", None).unwrap();
+        assert_eq!(load_or_create_at(&p).unwrap().speaker, None);
     }
 
     #[test]

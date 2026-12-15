@@ -257,6 +257,117 @@ test('the models view lists every model, what it is for, and what is on the card
   await page.screenshot({ path: `${SHOTS}/dropdown-models.png` });
 });
 
+const MB = 2 ** 20;
+const ROLES = {
+  roles: [
+    { role: 'talk', current: 'minicpm5-15b-a2.5b', speaker: null, choices: [
+      { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null },
+      { id: 'lfm3-1.7b', size: 1.2 * GB, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'talk-spoken', current: null, speaker: null, choices: [
+      { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null },
+      { id: 'lfm3-1.7b', size: 1.2 * GB, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'see', current: 'qwen3.6-35b-a3b-fast', speaker: null, choices: [
+      { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'listen', current: 'cohere-transcribe-nano', speaker: null, choices: [
+      { id: 'cohere-transcribe-nano', size: 0.4 * GB, fit: 'Runs on the processor', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'voice', current: 'Kokoro-82M-F32', speaker: null, choices: [
+      { id: 'Kokoro-82M-F32', size: 258 * MB, fit: 'Runs on the processor', folder: 'Kokoro-82M-GGUF', speakers: ['af_heart', 'am_adam', 'bf_emma'], default_speaker: 'af_heart' },
+      { id: 'pocket-tts-en', size: 203 * MB, fit: 'Runs on the processor', folder: 'pocket-tts-without-voice-cloning', speakers: ['alba', 'bill_boerst'], default_speaker: null }] },
+  ],
+  tried: [{ id: 'ZONOS3-Mini-Q8_0', size: 1.9 * GB, fit: 'Runs on the processor', folder: 'ZONOS3-Mini-GGUF', speakers: ['Savannah_en-American_F_1'], default_speaker: 'Savannah_en-American_F_1' }],
+};
+const task = (page, role) => page.locator(`.task[data-role="${role}"]`);
+
+test('Models starts with the roles: each job in plain words, and the model doing it', async () => {
+  const page = await openShelf({ roles: ROLES });
+  await page.waitForSelector('.task');
+  assert.deepEqual(await page.locator('.task .top .name').allInnerTexts(),
+    ['Answers what you type', 'Answers when you talk', 'Reads pictures', 'Writes down speech', 'Reads aloud']);
+  assert.equal(await task(page, 'talk').locator('.now').innerText(), 'minicpm5-15b-a2.5b');
+  assert.equal(await task(page, 'talk-spoken').locator('.now').innerText(), 'The same as typed questions');
+  assert.equal(await task(page, 'voice').locator('.now').innerText(), 'Kokoro-82M-GGUF');
+  // the roles come before the models, in the same list
+  const first = await page.evaluate(() => document.querySelector('.rows').firstElementChild.className);
+  assert.equal(first, 'tasks-item');
+  assert.equal(await page.locator('.row').count(), 3);
+  assert.ok(!(await page.locator('.tasks').innerText()).match(/ASR|TTS|STT/));
+  await page.screenshot({ path: `${SHOTS}/dropdown-roles.png` });
+});
+
+test('changing a role lists what can do it, with size and fit, and the choice counts at once', async () => {
+  const page = await openShelf({ roles: ROLES });
+  await task(page, 'talk-spoken').locator('button:text("Change")').click();
+  const opts = task(page, 'talk-spoken').locator('.option');
+  assert.equal(await opts.count(), 2);
+  assert.match(await opts.nth(1).innerText(), /lfm3-1\.7b[\s\S]*1\.2 GB · Fits on the graphics card, fast/);
+  await page.screenshot({ path: `${SHOTS}/dropdown-roles-change.png` });
+  // the app now says the new choice
+  await page.evaluate(roles => { roles.roles[1].current = 'lfm3-1.7b'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
+  await opts.nth(1).click();
+  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk-spoken', id: 'lfm3-1.7b' });
+  await page.waitForSelector('.task[data-role="talk-spoken"] .now:text("lfm3-1.7b")');
+  assert.equal(await task(page, 'talk-spoken').locator('.option[data-id="lfm3-1.7b"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('a choice that is refused says why', async () => {
+  const page = await openShelf({ roles: ROLES, use_for: { error: 'lfm3-1.7b cannot do that.' } });
+  await task(page, 'talk').locator('button:text("Change")').click();
+  await task(page, 'talk').locator('.option[data-id="lfm3-1.7b"]').click();
+  await page.waitForSelector('.foot .detail:text("lfm3-1.7b cannot do that.")');
+});
+
+test('the voice picker: voices with their speakers in plain words, and Hear it', async () => {
+  const page = await openShelf({ roles: ROLES });
+  await task(page, 'voice').locator('button:text("Change")').click();
+  const v = task(page, 'voice');
+  assert.deepEqual(await v.locator('.option .name').allInnerTexts(), ['Kokoro-82M-GGUF', 'pocket-tts-without-voice-cloning']);
+  assert.match(await v.locator('.option').first().innerText(), /258 MB · Runs on the processor · 3 speakers/);
+  assert.deepEqual(await v.locator('select.speaker option').allInnerTexts(), ['Heart, American woman', 'Adam, American man', 'Emma, British woman']);
+  assert.equal(await v.locator('select.speaker').inputValue(), 'af_heart');
+  assert.equal(await page.locator('label[for="speaker-roles"]').innerText(), 'Speaker');
+  await page.screenshot({ path: `${SHOTS}/dropdown-roles-voice.png` });
+  // the app remembers the speaker, so it comes back chosen
+  await page.evaluate(roles => { roles.roles[4].speaker = 'bf_emma'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
+  await v.locator('select.speaker').selectOption('bf_emma');
+  assert.deepEqual((await calls(page, 'use_voice'))[0][1], { id: 'Kokoro-82M-F32', speaker: 'bf_emma' });
+  // nothing plays until Hear it is pressed
+  assert.equal((await calls(page, 'hear_voice')).length, 0);
+  await page.waitForSelector('.task[data-role="voice"] .now:text("Kokoro-82M-GGUF, Emma, British woman")');
+  await v.locator('button:text("Hear it")').click();
+  const [[, args]] = await calls(page, 'hear_voice');
+  assert.deepEqual([args.id, args.speaker], ['Kokoro-82M-F32', 'bf_emma']);
+  await page.evaluate(() => window.__ch.hear_voice.onmessage({ kind: 'Speaking' }));
+  await page.waitForSelector('.foot .state:text("Speaking")');
+  await page.evaluate(() => window.__ch.hear_voice.onmessage({ kind: 'Done' }));
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await v.locator('.option[data-id="pocket-tts-en"]').click();
+  assert.deepEqual((await calls(page, 'use_voice'))[1][1], { id: 'pocket-tts-en', speaker: null });
+});
+
+test('a voice tried on this computer is copied in with one press, its size shown first', async () => {
+  const page = await openShelf({ roles: ROLES });
+  await task(page, 'voice').locator('button:text("Change")').click();
+  const tried = task(page, 'voice').locator('.option-row[data-id="ZONOS3-Mini-Q8_0"]');
+  assert.equal(await tried.locator('button').innerText(), 'Use, 1.9 GB');
+  assert.match(await task(page, 'voice').innerText(), /the original stays/);
+  await tried.locator('button').click();
+  assert.deepEqual((await calls(page, 'copy_voice'))[0][1], { id: 'ZONOS3-Mini-Q8_0' });
+});
+
+test('the roles are read again each time Models opens, so a choice made is still there', async () => {
+  const page = await openShelf({ roles: ROLES });
+  await page.waitForSelector('.task');
+  await page.click('#back');
+  await page.evaluate(roles => {
+    roles.roles[4].current = 'pocket-tts-en';
+    roles.roles[4].speaker = 'bill_boerst';
+    window.__replies = { ...(window.__replies || {}), roles };
+  }, structuredClone(ROLES));
+  await page.click('button#models');
+  await page.waitForSelector('.task[data-role="voice"] .now:text("pocket-tts-without-voice-cloning, Bill Boerst")');
+  assert.ok((await calls(page, 'roles')).length >= 2);
+});
+
 test('loading shows live progress, then on the card', async () => {
   const page = await openShelf();
   await page.waitForFunction(() => window.__ch.watch_models);

@@ -86,3 +86,28 @@ body[data-view="computer"] :is(.mid, .right) { display: none; }
 .models .note { color: var(--color-ink-2); font-size: 14px; }
 .legend { display: flex; gap: var(--s6); margin: var(--s4) 0 0; color: var(--color-ink-2); font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
+
+/* roles: which model does each job */
+.tasks-title { margin: var(--s8) 0 var(--s2); font-size: 15px; font-weight: 500; color: var(--color-ink-2); }
+.tasks, .options { list-style: none; margin: 0; padding: 0; }
+.tasks { max-width: 720px; }
+.task { padding: var(--s3) 0; border-bottom: 1px solid var(--color-rule); }
+.task .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
+.task .name { font-weight: 500; overflow-wrap: anywhere; }
+.task .meta { margin: 2px 0 0; font-size: 14px; color: var(--color-ink-3); overflow-wrap: anywhere; }
+.task .now { color: var(--color-ink-2); }
+.options { margin-top: var(--s2); display: flex; flex-direction: column; gap: 2px; }
+.option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; font: inherit; color: var(--color-ink); text-align: left; background: var(--color-clear); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s2) var(--s3); cursor: pointer; }
+.option .meta { margin: 0; }
+.option:hover { background: var(--color-desk); }
+.option:active { transform: translateY(1px); }
+.option:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
+.option[aria-pressed="true"] { border-color: var(--color-ink); }
+.option-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); padding: var(--s1) var(--s3); }
+.speaker-line { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s3); font-size: 14px; }
+.speaker { flex: 0 1 320px; min-width: 0; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); }
+.speaker:hover { border-color: var(--color-rule); }
+.speaker:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
+.task .acts { display: flex; gap: var(--s2); margin-top: var(--s3); }
+.tried-title { margin-top: var(--s3); }
+.said { min-height: 1.5em; margin: var(--s2) 0 0; font-size: 14px; color: var(--color-pen); }

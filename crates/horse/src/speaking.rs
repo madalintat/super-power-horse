@@ -1,7 +1,7 @@
 //! Speak in the panel: the words typed in the box, or an answer to a spoken
 //! question, said out loud.
 use crate::app::Shared;
-use horse_core::{config, engines, machine, speak, talk};
+use horse_core::{config, engines, machine, speak, talk, voices};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -23,6 +23,37 @@ pub fn say(
     on: tauri::ipc::Channel<Said>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    say_with(text, None, on, app, true)
+}
+
+/// A short sample of a voice and speaker, through the speakers: only ever when
+/// the person presses Hear it.
+#[tauri::command]
+pub fn hear_voice(
+    id: String,
+    speaker: Option<String>,
+    on: tauri::ipc::Channel<Said>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let cfg = config::load_or_create()?;
+    let voice = voices::chosen(&cfg.models_dir, &id, speaker.as_deref())
+        .ok_or_else(|| format!("There is no voice called \"{id}\" here."))?;
+    say_with(
+        "Hello. This is how I sound when I answer you.".into(),
+        Some(voice),
+        on,
+        app,
+        false,
+    )
+}
+
+fn say_with(
+    text: String,
+    with: Option<speak::Voice>,
+    on: tauri::ipc::Channel<Said>,
+    app: tauri::AppHandle,
+    keep: bool,
+) -> Result<(), String> {
     use tauri::Manager;
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -38,7 +69,7 @@ pub fn say(
         let _ = tx.send(piece);
     }
     drop(tx);
-    voice(app, on, stop, rx, Some(text));
+    voice(app, on, stop, rx, with, keep.then_some(text));
     Ok(())
 }
 
@@ -64,7 +95,7 @@ impl Speaker {
             old.store(true, Ordering::SeqCst);
         }
         let (tx, rx) = mpsc::channel();
-        voice(app, on, stop, rx, None);
+        voice(app, on, stop, rx, None, None);
         Speaker {
             spoken: talk::Spoken::default(),
             tx: Some(tx),
@@ -92,12 +123,14 @@ impl Speaker {
     }
 }
 
-/// Says the sentences from `pieces` on a thread of its own; `kept` makes a Speak sheet when all was said.
+/// Says the sentences from `pieces` on a thread of its own, with the chosen voice
+/// unless `with` names one; `kept` makes a Speak sheet when all was said.
 fn voice(
     app: tauri::AppHandle,
     on: tauri::ipc::Channel<Said>,
     stop: Arc<AtomicBool>,
     pieces: mpsc::Receiver<String>,
+    with: Option<speak::Voice>,
     kept: Option<String>,
 ) {
     use tauri::Manager;
@@ -116,10 +149,21 @@ fn voice(
                 }
             };
             let server = engines::ensure_llama(&machine::detect(), &mut progress)?;
-            let voice = speak::ensure_voice(&cfg.models_dir, &mut progress)?;
+            let voice = match with {
+                Some(v) => v,
+                None => voices::to_use(
+                    &cfg.models_dir,
+                    cfg.voice.as_deref(),
+                    cfg.speaker.as_deref(),
+                    &mut progress,
+                )?,
+            };
+            // the voice kept running; llama-tts makes each sentence if it cannot start
+            let resident = voices::resident(&server, &voice).ok();
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
-            speak::speak_from(&tts, &voice, pieces, &speak::player(), &stop)
+            let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
+            speak::speak_from(&tts, &voice, at, pieces, &speak::player(), &stop)
         })();
         if let (Ok(()), Some(text)) = (&said, kept) {
             let sheet = crate::sheets::finished(horse_core::sheets::Kind::Speak, &text, started);
