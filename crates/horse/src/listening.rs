@@ -241,6 +241,11 @@ pub fn record(
                 0 => file,
                 _ => horse_core::talk::trim(&file, start)?,
             };
+            // the question as sound too, for a model that hears and answers aloud
+            if talk && crate::app::voice_to_voice(&shared.shelf.routes().read().unwrap()).is_some()
+            {
+                *shared.heard.lock().unwrap() = Some(horse_core::talk::Tail::default().read(&file));
+            }
             listen::listen(
                 &file,
                 port,
@@ -259,6 +264,8 @@ pub fn record(
         // no question: the spoken conversation is over, and so is the echo cancelling
         if !words.as_ref().is_ok_and(|w| !w.trim().is_empty()) {
             drop(s.echo.lock().unwrap().take());
+            drop(s.realtime.lock().unwrap().take());
+            drop(s.heard.lock().unwrap().take());
         }
         *s.recorder.lock().unwrap() = None;
         *s.listening.lock().unwrap() = None;

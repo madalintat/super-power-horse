@@ -224,6 +224,105 @@ fn voice(
     });
 }
 
+/// A spoken question answered by the model that hears and answers aloud: its
+/// words go to `piece` as they come, its sound to the speakers, with what the
+/// voice does on `on`. Stopping it cancels the answer.
+pub fn realtime(
+    app: tauri::AppHandle,
+    on: tauri::ipc::Channel<Said>,
+    question: Vec<i16>,
+    model: String,
+    mut piece: impl FnMut(horse_core::ask::Piece) + Send + 'static,
+) -> horse_core::ask::Asking {
+    use horse_core::ask::Piece;
+    use horse_core::realtime::{Realtime, Said as Part};
+    use tauri::Manager;
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Some(old) = app
+        .state::<Shared>()
+        .speaking
+        .lock()
+        .unwrap()
+        .replace(stop.clone())
+    {
+        old.store(true, Ordering::SeqCst);
+    }
+    app.state::<Shared>().busy.fetch_add(1, Ordering::SeqCst);
+    let (sounds, sounds_rx) = mpsc::sync_channel::<speak::Sound>(1);
+    let (a2, flag) = (app.clone(), stop.clone());
+    std::thread::spawn(move || {
+        let s = a2.state::<Shared>();
+        let kept = s.realtime.lock().unwrap().take();
+        let answered = kept
+            .map_or_else(
+                || {
+                    let (port, key) = s.shelf.engine();
+                    Realtime::open(port, &key, &model)
+                },
+                Ok,
+            )
+            .and_then(|mut rt| {
+                let rate = rt.rate;
+                let mut sound: Option<mpsc::Sender<Result<Vec<u8>, String>>> = None;
+                rt.answer(
+                    &question,
+                    &mut |part| match part {
+                        Part::Words(w) => piece(Piece::Words(w)),
+                        Part::Sound(b) => {
+                            // one sound for the whole answer, played as it comes
+                            let tx = sound.get_or_insert_with(|| {
+                                let (tx, rx) = mpsc::channel();
+                                let _ = tx.send(Ok(speak::wav_head(rate, u32::MAX)));
+                                let _ = sounds.send(rx);
+                                tx
+                            });
+                            let _ = tx.send(Ok(b));
+                        }
+                    },
+                    &flag,
+                )?;
+                Ok(rt)
+            });
+        drop(sounds);
+        match answered {
+            Ok(rt) => {
+                // the conversation goes on in the model's own context
+                *s.realtime.lock().unwrap() = Some(rt);
+                piece(Piece::Done)
+            }
+            Err(e) => piece(Piece::Failed(e)),
+        }
+    });
+    let playing = stop.clone();
+    std::thread::spawn(move || {
+        let stop = playing;
+        let _ = on.send(Said::Speaking);
+        let s = app.state::<Shared>();
+        let target = s.echo.lock().unwrap().as_ref().map(|e| e.sink.clone());
+        let said = speak::play(
+            sounds_rx,
+            &speak::player(),
+            target.as_deref(),
+            &stop,
+            &mut |level| {
+                let _ = on.send(Said::Level { level });
+            },
+        );
+        {
+            let mut slot = s.speaking.lock().unwrap();
+            if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &stop)) {
+                *slot = None;
+            }
+        }
+        s.busy.fetch_sub(1, Ordering::SeqCst);
+        let _ = on.send(match said {
+            Ok(()) => Said::Done,
+            Err(text) => Said::Failed { text },
+        });
+    });
+    horse_core::ask::Asking::new(stop)
+}
+
 #[tauri::command]
 pub fn stop_speaking(app: tauri::AppHandle) {
     use tauri::Manager;

@@ -15,6 +15,10 @@
 # answer plays for real into a virtual speaker the virtual microphone hears (a room
 # of its own, through the app's echo canceller); a second virtual "person" speaks
 # over it, and the voice must stop at once and the new question be answered.
+# CHECK_V2V=<folder with a model that hears and answers aloud, and its projector>:
+# linked into a models folder of the check's own (beside links to the talk, listen
+# and voice models of ~/models, never written) and chosen to hear and answer aloud;
+# two questions go to it as sound and its spoken answers must say Paris and Rome.
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2")
 PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
@@ -181,6 +185,18 @@ if [ -n "${CHECK_VOICE:-}" ]; then
 fi
 LISTEN=""
 [ -n "${CHECK_LISTEN:-}" ] && LISTEN=", \"listen\": \"$CHECK_LISTEN\""
+V2V=${CHECK_V2V:-}
+if [ -n "$V2V" ]; then
+  # links to files, in folders of its own: nothing it writes can reach ~/models
+  mkdir -p "$T/models"
+  for f in "$HOME"/models/LFM3-1.7B-*.gguf "$HOME"/models/cohere-transcribe-*.gguf; do ln -s "$f" "$T/models/"; done
+  cp -rs "$HOME/models/voices" "$V2V" "$T/models/"
+  V2V_ID=$(basename "$(ls "$V2V"/*.gguf | grep -v mmproj | head -1)" .gguf)
+  EXTRA=", \"models_dir\": \"$T/models\""
+  LISTEN="$LISTEN, \"voice-to-voice\": \"$V2V_ID\""
+  # with CHECK_BARGE too, the person cuts in over the model's own voice
+  [ -n "$BARGE" ] || { Q=2 LAST=3 TURNS=2; }
+fi
 printf '{"gateway_port": %d, "key": "horse-check", "aliases": {"talk": "lfm3-1.7b"%s}%s}' $((20000 + $$ % 20000)) "$LISTEN" "$EXTRA" > "$T/config/super-power-horse/config.json"
 echo "settings: $(cat "$T/config/super-power-horse/config.json" | sed "s#$T#\$T#g")"
 export XDG_CONFIG_HOME="$T/config"
@@ -315,6 +331,13 @@ if stop - said > 50:
     sys.exit("FAIL: the voice went on for more than 0.5 s over the person")
 PY
   echo "PASS: the answer was said aloud into a room the microphone hears; the person cut in, the voice stopped and the new question was answered"
+  exit 0
+fi
+if [ -n "$V2V" ]; then
+  grep "selftest: answered by" "$T/horse.log" | sed "s/^selftest: /  /" | cut -c1-200
+  [ "$(grep -c "selftest: answered by $V2V_ID: ." "$T/horse.log")" = "$Q" ] || { echo "FAIL: the answers' words did not come from $V2V_ID"; exit 1; }
+  [ ! -s "$T/voice-server" ] && [ ! -s "$T/voice-tts" ] || { echo "FAIL: a voice model read the answer aloud: the cascade, not voice to voice"; exit 1; }
+  echo "PASS: two spoken questions went as sound to $V2V_ID, which answered aloud with no voice model; the words of both sides showed"
   exit 0
 fi
 grep -q "selftest: heard I was wondering.*Spain" "$T/horse.log" || { echo "FAIL: the question with a pause in it was cut off: $(grep "selftest: heard I was" "$T/horse.log")"; exit 1; }

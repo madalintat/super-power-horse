@@ -14,6 +14,7 @@ pub mod listen;
 pub mod live;
 pub mod machine;
 pub mod models;
+pub mod realtime;
 pub mod roles;
 pub mod router;
 pub mod scanner;

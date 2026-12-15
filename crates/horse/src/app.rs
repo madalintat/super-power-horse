@@ -55,6 +55,10 @@ pub(crate) struct Shared {
     pub(crate) speaking: Mutex<Option<Arc<AtomicBool>>>,
     /// The echo canceller, loaded while a spoken conversation lasts.
     pub(crate) echo: Mutex<Option<horse_core::echo::Echo>>,
+    /// The last spoken question as sound, for the model that hears and answers aloud.
+    pub(crate) heard: Mutex<Option<Vec<i16>>>,
+    /// That model's side of the spoken conversation.
+    pub(crate) realtime: Mutex<Option<horse_core::realtime::Realtime>>,
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// The sheet of the conversation going on in the panel.
     pub(crate) conversation: Mutex<Option<horse_core::sheets::Sheet>>,
@@ -106,6 +110,14 @@ fn talk_role(r: &horse_core::gateway::Routes, speak: Option<bool>) -> &'static s
     }
 }
 
+/// The model chosen to hear and answer aloud, while it is here.
+pub(crate) fn voice_to_voice(r: &horse_core::gateway::Routes) -> Option<String> {
+    r.aliases
+        .get("voice-to-voice")
+        .filter(|id| r.ids.contains(id))
+        .cloned()
+}
+
 /// Asks the everyday model; the answer comes back piece by piece on `on`,
 /// and is also said out loud as it comes when `speak` is set, with what the voice does on `voice`.
 /// Returns the id of the model that answers.
@@ -122,7 +134,15 @@ fn ask(
         return Err("Not ready yet.".into());
     }
     let role = talk_role(&state.shelf.routes().read().unwrap(), speak);
-    let model = state.shelf.resolve(role)?;
+    // a spoken question goes as sound to the model that hears and answers aloud, when one is chosen
+    let heard = (speak == Some(true))
+        .then(|| state.heard.lock().unwrap().take())
+        .flatten();
+    let v2v = heard.and_then(|h| Some((h, voice_to_voice(&state.shelf.routes().read().unwrap())?)));
+    let model = match &v2v {
+        Some((_, id)) => id.clone(),
+        None => state.shelf.resolve(role)?,
+    };
     let (port, key) = {
         let l = state.link.lock().unwrap();
         (l.port, l.key.clone())
@@ -133,13 +153,21 @@ fn ask(
     // the page sends one question alone only to start a conversation (New, or the first)
     if messages.len() == 1 {
         *state.conversation.lock().unwrap() = None;
+        drop(state.realtime.lock().unwrap().take());
     }
     state.busy.fetch_add(1, Ordering::SeqCst);
     let (asked, answered_by, started) = (messages.clone(), model.clone(), Instant::now());
     let mut words = String::new();
-    let mut speaker =
-        (speak == Some(true)).then(|| crate::speaking::Speaker::start(app.clone(), voice));
-    let asking = ask::ask(port, &key, role, messages, move |p| {
+    let (mut speaker, own_voice) = match (&v2v, speak == Some(true)) {
+        (None, true) => (
+            Some(crate::speaking::Speaker::start(app.clone(), voice)),
+            None,
+        ),
+        (Some(_), _) => (None, Some(voice)),
+        _ => (None, None),
+    };
+    let app2 = app.clone();
+    let answered = move |p| {
         if let Piece::Words(w) = &p {
             words.push_str(w);
             if let Some(s) = speaker.as_mut() {
@@ -167,7 +195,13 @@ fn ask(
                 );
             }
         }
-    });
+    };
+    let asking = match (v2v, own_voice) {
+        (Some((sound, id)), Some(voice)) => {
+            crate::speaking::realtime(app2, voice, sound, id, answered)
+        }
+        _ => ask::ask(port, &key, role, messages, answered),
+    };
     *state.asking.lock().unwrap() = Some(asking);
     Ok(model)
 }
@@ -448,6 +482,8 @@ fn run_with(open: bool, sheets: bool) {
             recorder: Mutex::new(None),
             speaking: Mutex::new(None),
             echo: Mutex::new(None),
+            heard: Mutex::new(None),
+            realtime: Mutex::new(None),
             conversation: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
