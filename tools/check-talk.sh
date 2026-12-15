@@ -48,6 +48,9 @@ cat > "$T/bin/keep-sound" <<EOF
 f="$T/played/\$(ls "$T/played" | wc -l | xargs printf '%03d').wav"
 if [ "\$1" = - ]; then head -c 4096 > "\$f"; date +%s.%N >> "$T/played.times"; cat >> "\$f"
 else date +%s.%N >> "$T/played.times"; cp "\$1" "\$f"; fi
+# as long as a player would take (16-bit mono), so the voice's loudness reaches the page meanwhile
+rate=\$(od -An -tu4 -j24 -N4 "\$f")
+sleep "\$(awk "BEGIN { print (\$(stat -c%s "\$f") - 44) / (\$rate * 2) }")"
 EOF
 printf '#!/bin/sh\ntouch "%s/REAL-PLAYER-USED"; exit 1\n' "$T" > "$T/bin/pw-play"
 chmod +x "$T/bin/keep-sound" "$T/bin/pw-play"
@@ -122,6 +125,11 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   ! grep -v "horse_check" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
   grep -q "pw-record ${V}_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
   [ "$(grep -c "selftest: said Done" "$T/horse.log")" = 2 ] || { echo "FAIL: two answers were not said"; tail -5 "$T/horse.log"; exit 1; }
+  # the strands moved with the voice: loudness came while each answer was said, and some of it loud
+  grep "selftest: said Done" "$T/horse.log" | while read -r _ _ _ _ n _ loud; do
+    case "$loud" in 0.[3-9]*|1.*) ;; *) n=0 ;; esac
+    [ "$n" -ge 5 ] || { echo "FAIL: the strands were not given the voice loudness"; exit 1; }
+  done || exit 1
   # after the second answer it listened a third time by itself, and nothing said ended it
   [ -e "$T/listening.3" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
   echo "hands-free: listened again after the second answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.3")}") s"

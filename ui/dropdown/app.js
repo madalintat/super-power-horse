@@ -212,7 +212,11 @@ function send(q, spoken = false) {
   const said = new Channel();
   said.onmessage = v => {
     if (me !== voiceTurn) return;
-    if (v.kind === 'Level') return live.level(v.level);
+    if (v.kind === 'Level') {
+      me.levels = (me.levels || 0) + 1;
+      me.loudest = Math.max(me.loudest || 0, v.level);
+      return live.level(v.level);
+    }
     if (v.kind === 'Waiting') return foot('Speaking', v.text);
     if (v.kind === 'Speaking') {
       me.speaking = true;
@@ -228,7 +232,8 @@ function send(q, spoken = false) {
     if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
     else if (me.done && !me.stopped && !me.error) foot('Done', me.model);
     // the talk check goes on until nothing more is said: the hands-free end quits it
-    if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''}` });
+    // with how often the strands were told the voice's loudness while it spoke
+    if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''} strands ${me.levels || 0} loudest ${(me.loudest || 0).toFixed(2)}` });
     // a failed answer keeps its reason on the card, and the microphone stays off
     if (v.kind === 'Done' && !me.error) listenAgain();
   };
