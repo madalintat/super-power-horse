@@ -7,7 +7,7 @@ const STROKES = [[0.2, 0.8], [0.45, 0.55], [0.7, 0.3]];   // where each of up to
 // the same small waver for a cell on every frame, so the hatching never shimmers
 const waver = (c, r, k) => (Math.sin(c * 12.9898 + r * 78.233 + k * 37.719) * 43758.5453 % 1) * 0.9;
 
-export function setupDrawing({ invoke, Channel, busy, foot, show, onPiece = () => {} }) {
+export function setupDrawing({ invoke, Channel, busy, foot, show, before = () => {}, onPiece = () => {} }) {
   const $ = s => document.querySelector(s);
   const card = $('.card'), figure = $('.drawing'), hatch = $('#hatch');
   const img = figure.appendChild(document.createElement('img'));   // the finished picture
@@ -74,6 +74,7 @@ export function setupDrawing({ invoke, Channel, busy, foot, show, onPiece = () =
   }
 
   function start(prompt) {
+    before();
     const on = new Channel();
     const job = { prompt, done: false, path: null, frame: 0 };
     me = job;

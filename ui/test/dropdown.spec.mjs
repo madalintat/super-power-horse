@@ -29,7 +29,12 @@ after(async () => { await browser?.close(); server?.close(); });
  * returned in order (last one repeats); `script.pieces` is what `ask` plays. */
 async function open(script) {
   const page = await browser.newPage({ viewport: script.viewport ?? { width: 1280, height: 800 } });
+  await page.emulateMedia({ reducedMotion: script.reduce ? 'reduce' : 'no-preference' });
   await page.addInitScript(s => {
+    // frames asked for, so a test can see that nothing runs at rest
+    window.__raf = 0;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = cb => { window.__raf++; return raf(cb); };
     window.__calls = [];
     window.__ch = {};
     let n = 0;
@@ -65,7 +70,7 @@ test('rest state shows one box and Ready', async () => {
   const page = await open(READY);
   await page.waitForSelector('.foot .state:text("Ready")');
   assert.equal(await page.locator('input#q').count(), 1);
-  assert.equal(await page.locator('#q').getAttribute('placeholder'), 'What do you want?');
+  assert.equal(await page.locator('#q').getAttribute('placeholder'), 'Ask anything');
   assert.equal(await page.locator('.pick[aria-pressed="true"]').innerText(), 'Ask');
   assert.deepEqual(await page.locator('.pick:disabled').allInnerTexts(), []);
   await page.screenshot({ path: `${SHOTS}/dropdown-rest.png` });
@@ -416,7 +421,7 @@ test('Draw is a choice: it says what to type', async () => {
   assert.equal(await page.locator('.pick:text("Ask")').getAttribute('aria-pressed'), 'false');
   assert.equal(await page.getAttribute('#q', 'placeholder'), 'Describe a picture');
   await page.click('.pick:text("Ask")');
-  assert.equal(await page.getAttribute('#q', 'placeholder'), 'What do you want?');
+  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Ask anything');
 });
 
 test('a picture is hatched in pen, row by row, as the steps come', async () => {
@@ -569,36 +574,51 @@ test('Esc steps back one view at a time and closes only from the box', async () 
   assert.equal((await calls(page, 'hide_panel')).length, 1);
 });
 
-/* Listen: a recording dropped on the panel, or its path pasted in the box, written down */
-async function listening(path = '/home/u/Videos/my talk.mp4') {
+/* Recordings: a path given in the box, or a file dropped on the panel, is written down, whatever is chosen */
+async function writing(path = '/home/u/Videos/my talk.mp4', pick = null) {
   const page = await open(READY);
   await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('.pick:text("Listen")');
+  if (pick) await page.click(`.pick:text("${pick}")`);
   await page.fill('#q', path);
   await page.press('#q', 'Enter');
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'));
   return page;
 }
 
-test('Listen writes down a recording whose path is pasted, piece by piece', async () => {
-  const page = await open(READY);
-  await page.click('.pick:text("Listen")');
-  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Drop a recording, or paste its path');
-  await page.close();
-  const p = await listening();
+test('a recording whose path is pasted is written down, piece by piece, with no button for it', async () => {
+  const p = await writing();
   assert.equal((await calls(p, 'listen_file'))[0][1].path, '/home/u/Videos/my talk.mp4');
   assert.equal(await p.locator('.asked').innerText(), 'my talk.mp4');
+  assert.equal(await p.locator('.foot .state').innerText(), 'Writing down');
+  assert.equal(await p.locator('.foot .detail').innerText(), 'my talk.mp4');
   assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse work');
   await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Piece', done: 2, total: 3 }));
-  assert.equal(await p.locator('.foot .state').innerText(), 'Listening');
-  assert.equal(await p.locator('.foot .detail').innerText(), 'Piece 2 of 3');
-  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Done', text: 'Hello <b>there</b>. **Not bold.**' }));
+  assert.equal(await p.locator('.foot .detail').innerText(), 'my talk.mp4, piece 2 of 3');
+  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Done', text: 'Hello <b>there</b>. **Not bold.** ' + 'And more words. '.repeat(200) }));
   await p.waitForSelector('.foot .state:text("Written down")');
-  assert.equal(await p.locator('.answer').innerText(), 'Hello <b>there</b>. **Not bold.**', 'the words stay plain text');
+  assert.ok((await p.locator('.answer').innerText()).startsWith('Hello <b>there</b>. **Not bold.** And'), 'the words stay plain text');
+  assert.equal(await p.evaluate(() => document.querySelector('.sheet').scrollTop), 0, 'long words are shown from their start');
   assert.equal(await p.locator('.answer b').count(), 0);
   assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse rest');
   assert.ok(await p.locator('#fresh').isVisible(), 'New is the way back');
   await p.screenshot({ path: `${SHOTS}/dropdown-listened.png` });
+});
+
+test('a file:// address, or a path given in Draw, is written down too; other words stay a question', async () => {
+  let p = await writing('file:///home/u/my%20talk.ogg', 'Draw');
+  assert.equal((await calls(p, 'listen_file'))[0][1].path, 'file:///home/u/my%20talk.ogg');
+  assert.equal(await p.locator('.asked').innerText(), 'my talk.ogg');
+  assert.equal((await calls(p, 'draw')).length, 0);
+  await p.close();
+  p = await open({ ...READY, pieces: [...words('Yes.'), { kind: 'Done' }] });
+  await p.waitForSelector('.foot .state:text("Ready")');
+  for (const q of ['is 1/2 bigger than 1/3?', '/home/u/notes.txt']) {
+    await p.fill('#q', q);
+    await p.press('#q', 'Enter');
+    await p.waitForSelector('.card[data-state="answered"]');
+  }
+  assert.equal((await calls(p, 'ask')).length, 2);
+  assert.equal((await calls(p, 'listen_file')).length, 0);
 });
 
 test('a file dropped on the panel is written down', async () => {
@@ -608,11 +628,12 @@ test('a file dropped on the panel is written down', async () => {
   await page.evaluate(() => window.__events['tauri://drag-drop']({ payload: { paths: ['/home/u/a.ogg'] } }));
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'listen_file'));
   assert.equal((await calls(page, 'listen_file'))[0][1].path, '/home/u/a.ogg');
-  assert.equal(await page.locator('.pick:text("Listen")').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Writing down');
+  assert.equal(await page.getAttribute('.pick[data-mode="ask"]', 'aria-pressed'), 'true', 'the choice is left as it was');
 });
 
-test('Stop while listening asks the app to stop', async () => {
-  const p = await listening();
+test('Stop while writing down asks the app to stop', async () => {
+  const p = await writing();
   await p.click('#stop');
   assert.equal((await calls(p, 'stop_listen')).length, 1);
   await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Failed', text: 'Stopped.' }));
@@ -623,7 +644,6 @@ test('Stop while listening asks the app to stop', async () => {
 test('a path that is not a file says so plainly', async () => {
   const page = await open({ ...READY, replies: { listen_file: { error: 'There is no file at /nope.mp3.' } } });
   await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('.pick:text("Listen")');
   await page.fill('#q', '/nope.mp3');
   await page.press('#q', 'Enter');
   await page.waitForSelector('.foot .state:text("Not written down")');
@@ -633,7 +653,6 @@ test('a path that is not a file says so plainly', async () => {
 
 test('a recording given while the engine starts waits for it', async () => {
   const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
-  await page.click('.pick:text("Listen")');
   await page.fill('#q', '/home/u/a.ogg');
   await page.press('#q', 'Enter');
   await page.waitForSelector('.foot .state:text("Getting ready")');
@@ -644,7 +663,6 @@ test('a recording given while the engine starts waits for it', async () => {
 
 test('a recording waiting for the engine never takes over a picture asked for after it', async () => {
   const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
-  await page.click('.pick:text("Listen")');
   await page.fill('#q', '/home/u/a.ogg');
   await page.press('#q', 'Enter');
   await page.click('.pick:text("Draw")');
@@ -657,102 +675,19 @@ test('a recording waiting for the engine never takes over a picture asked for af
   assert.equal(await page.locator('.asked').innerText(), 'a red fox');
 });
 
-test('the newest request wins: a recording given after a waiting question replaces it', async () => {
+test('the newest request wins: a question given after a waiting recording replaces it', async () => {
   const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
   await page.fill('#q', 'what is a fox?');
   await page.press('#q', 'Enter');
-  await page.click('.pick:text("Listen")');
   await page.fill('#q', '/home/u/a.ogg');
   await page.press('#q', 'Enter');
-  await page.click('.pick:text("Ask")');
   await page.fill('#q', 'what is a horse?');
   await page.press('#q', 'Enter');
   await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'), null, { timeout: 5000 });
   await page.waitForTimeout(500);
   assert.equal((await calls(page, 'listen_file')).length, 0);
-  assert.equal((await calls(page, 'ask'))[0][1].messages.at(-1).content ?? (await calls(page, 'ask'))[0][1].messages.at(-1)[1], 'what is a horse?');
-});
-
-/* the microphone: Record, a clock while it records, Stop writes it down, Cancel throws it away */
-async function recording() {
-  const page = await open(READY);
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('.pick:text("Listen")');
-  assert.ok(await page.locator('#record').isVisible(), 'Record shows in Listen');
-  await page.click('#record');
-  await page.waitForFunction(() => window.__ch.record);
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
-  return page;
-}
-
-test('Record is only offered in Listen', async () => {
-  const page = await open(READY);
-  await page.waitForSelector('.foot .state:text("Ready")');
-  assert.ok(!(await page.locator('#record').isVisible()));
-  await page.click('.pick:text("Draw")');
-  assert.ok(!(await page.locator('#record').isVisible()));
-});
-
-test('recording shows a clock, and Stop writes it down', async () => {
-  const page = await recording();
-  assert.equal(await page.locator('.foot .state').innerText(), 'Recording');
-  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === '0:01', null, { timeout: 3000 });
-  assert.ok(await page.locator('#stop').isVisible());
-  assert.ok(await page.locator('#cancel').isVisible());
-  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
-  await page.screenshot({ path: `${SHOTS}/dropdown-recording.png` });
-  await page.click('#stop');
-  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: true });
-  assert.equal((await calls(page, 'stop_listen')).length, 0);
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Piece', done: 1, total: 1 }));
-  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Done', text: 'Remember to buy milk.' }));
-  await page.waitForSelector('.foot .state:text("Written down")');
-  assert.equal(await page.locator('.answer').innerText(), 'Remember to buy milk.');
-  assert.equal(await page.locator('.asked').innerText(), 'From the microphone');
-});
-
-test('Cancel throws a recording away and goes back to the box', async () => {
-  const page = await recording();
-  await page.click('#cancel');
-  assert.equal((await calls(page, 'finish_record')).length, 2);
-  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Cancelled. The recording was thrown away.' }));
-  await page.waitForSelector('.card[data-state="rest"]');
-  assert.equal(await page.locator('.foot .state').innerText(), 'Ready');
-  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
-});
-
-test('a microphone that will not open says why', async () => {
-  const page = await recording();
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Nothing was recorded. no source' }));
-  await page.waitForSelector('.foot .state:text("Not written down")');
-  assert.equal(await page.locator('.foot .detail').innerText(), 'Nothing was recorded. no source');
-});
-
-test('once the words are being written down, the clock and Cancel go', async () => {
-  const page = await recording();
-  // the app ended the recording itself (its time limit), and says so by writing it down
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Piece', done: 1, total: 2 }));
-  await page.waitForTimeout(400);
-  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
-  assert.equal(await page.locator('.foot .detail').innerText(), 'Piece 1 of 2');
-  assert.ok(!(await page.locator('#cancel').isVisible()));
-  await page.click('#stop');
-  assert.equal((await calls(page, 'stop_listen')).length, 1, 'Stop now stops the writing down');
-  assert.equal((await calls(page, 'finish_record')).length, 1, 'only the one every page makes when it starts');
-});
-
-test('Stop before the microphone opens is a cancel, never a lost recording later', async () => {
-  const page = await open(READY);
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('.pick:text("Listen")');
-  await page.click('#record');
-  await page.click('#stop');
-  assert.equal((await calls(page, 'finish_record')).length, 2);
-  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
-  assert.equal((await calls(page, 'stop_listen')).length, 0);
+  assert.equal((await calls(page, 'ask'))[0][1].messages.at(-1)[1], 'what is a horse?');
 });
 
 test('a page that starts again makes sure no recording is left on', async () => {
@@ -761,59 +696,12 @@ test('a page that starts again makes sure no recording is left on', async () => 
   assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
 });
 
-/* Speak: the words typed in the box, said out loud */
-async function speaking(words = 'Dinner is at seven. Bring the bread.') {
-  const page = await open(READY);
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('.pick:text("Speak")');
-  await page.fill('#q', words);
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__ch.say);
-  return page;
-}
-
-test('Speak says what is typed, and Stop stops it', async () => {
-  const page = await open(READY);
-  await page.click('.pick:text("Speak")');
-  assert.equal(await page.getAttribute('#q', 'placeholder'), 'Type something to hear it');
-  await page.close();
-  const p = await speaking();
-  assert.equal((await calls(p, 'say'))[0][1].text, 'Dinner is at seven. Bring the bread.');
-  assert.equal(await p.locator('.asked').innerText(), 'Dinner is at seven. Bring the bread.');
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Waiting', text: 'Getting the voice ready, 12 of 270 MB' }));
-  assert.equal(await p.locator('.foot .detail').innerText(), 'Getting the voice ready, 12 of 270 MB');
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Speaking' }));
-  assert.equal(await p.locator('.foot .state').innerText(), 'Speaking');
-  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse work');
-  await p.click('#stop');
-  assert.equal((await calls(p, 'stop_speaking')).length, 1);
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Stopped.' }));
-  await p.waitForSelector('.foot .state:text("Stopped")');
-  assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse rest');
-});
-
-test('when it has been said, the box is ready for more', async () => {
-  const p = await speaking();
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Speaking' }));
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Done' }));
-  await p.waitForSelector('.foot .state:text("Said")');
-  assert.ok(await p.locator('#fresh').isVisible());
-  assert.equal(await p.evaluate(() => document.activeElement.id), 'q');
-});
-
-test('a voice that cannot be made says why', async () => {
-  const p = await speaking();
-  await p.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Could not play the sound.' }));
-  await p.waitForSelector('.foot .state:text("Not said")');
-  assert.equal(await p.locator('.foot .detail').innerText(), 'Could not play the sound.');
-});
-
-/* Talk: say a question into the microphone, hear the answer said back */
+/* the microphone: one, in the box; in Ask a spoken question answered aloud, in Draw a spoken picture */
 const ASKED = 'What is the capital of France?';
-// pressed, the microphone opens: the level shows, and the words that come back are the question
-async function talking(script = READY) {
+async function talking(script = READY, pick = null) {
   const page = await open(script);
   await page.waitForSelector('.foot .state:text("Ready")');
+  if (pick) await page.click(`.pick:text("${pick}")`);
   await page.click('#mic');
   await page.waitForFunction(() => window.__ch.record);
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
@@ -821,24 +709,71 @@ async function talking(script = READY) {
 }
 const heard = (page, text = ASKED) => page.evaluate(t => window.__ch.record.onmessage({ kind: 'Done', text: t }), text);
 const voiceSays = (page, v) => page.evaluate(x => window.__ch.voice.onmessage(x), v);
+const PARIS = { ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] };
+// a spoken question, answered, its answer being said
+async function spoken(script = PARIS) {
+  const page = await talking(script);
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Speaking' });
+  return page;
+}
 
-test('the microphone is in the Ask box, not hidden away', async () => {
+test('closing the panel while it listens turns the microphone off, and nothing heard then is asked', async () => {
+  for (const close of ['outside', 'hotkey']) {
+    const page = await talking(PARIS);
+    if (close === 'outside') await page.mouse.click(5, 700);
+    else {
+      await page.waitForFunction(() => window.__events?.['panel-hidden']);
+      await page.evaluate(() => window.__events['panel-hidden']({}));
+    }
+    assert.deepEqual((await calls(page, 'finish_record')).at(-1)?.[1], { keep: false }, close);
+    await heard(page, 'Room talk while hidden');
+    await page.waitForTimeout(200);
+    assert.equal((await calls(page, 'ask')).length, 0, `${close}: nothing asked`);
+    await page.close();
+  }
+});
+
+test('hidden by the hotkey while the answer is said, it never listens again', async () => {
+  const page = await spoken();
+  await page.evaluate(() => window.__events['panel-hidden']({}));
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'record')).length, 1);
+});
+
+test('a spoken answer that fails says why and does not listen again', async () => {
+  const page = await talking({ ...READY, pieces: [...words('Par'), { kind: 'Failed', text: 'The engine stopped.' }] });
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'record')).length, 1);
+  assert.match(await page.locator('.foot').innerText(), /The engine stopped\./);
+});
+const records = page => calls(page, 'record').then(c => c.length);
+
+test('one microphone, in Ask and in Draw, and only those two choices', async () => {
   const page = await open(READY);
   await page.waitForSelector('.foot .state:text("Ready")');
+  assert.deepEqual(await page.locator('.pick').allInnerTexts(), ['Ask', 'Draw']);
+  for (const gone of ['#keep', '#voice', '#record', '#cancel']) assert.equal(await page.locator(gone).count(), 0, `${gone} is gone`);
   assert.ok(await page.locator('.ask #mic').isVisible());
   assert.equal(await page.getAttribute('#mic', 'aria-label'), 'Talk');
   await page.click('.pick:text("Draw")');
-  assert.ok(!(await page.locator('#mic').isVisible()), 'only where it asks');
+  assert.ok(await page.locator('#mic').isVisible(), 'the microphone draws too');
 });
 
 test('pressing the microphone listens, shows the level, and what was said is asked aloud', async () => {
-  const page = await talking({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
+  const page = await talking(PARIS);
   assert.deepEqual((await calls(page, 'record'))[0][1].talk, true);
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
   assert.equal(await page.getAttribute('#mic', 'aria-pressed'), 'true');
   assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Level', level: 0.7 }));
   assert.equal(await page.evaluate(() => document.querySelector('.card').style.getPropertyValue('--level')), '0.70');
+  await page.waitForTimeout(300);
   await page.screenshot({ path: `${SHOTS}/dropdown-talk-listening.png` });
   await heard(page);
   await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
@@ -848,8 +783,6 @@ test('pressing the microphone listens, shows the level, and what was said is ask
   assert.equal(await page.locator('.asked').innerText(), ASKED);
   await page.waitForSelector('.card[data-state="answered"]');
   assert.equal(await page.locator('.answer').innerText(), 'Paris.');
-  assert.equal(await page.getAttribute('.card', 'data-voice'), 'on');
-  assert.ok(await page.locator('#voice').isVisible(), 'the voice is on, and it shows');
 });
 
 test('the answer is said while it is written, and Stop stops the words and the voice at once', async () => {
@@ -860,6 +793,8 @@ test('the answer is said while it is written, and Stop stops the words and the v
   await voiceSays(page, { kind: 'Speaking' });
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'speaking');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  await voiceSays(page, { kind: 'Level', level: 0.8 });
+  await page.waitForTimeout(300);
   await page.screenshot({ path: `${SHOTS}/dropdown-talk-speaking.png` });
   await page.click('#stop');
   assert.equal((await calls(page, 'stop')).length, 1, 'one stop ends both: the app stops the voice with the words');
@@ -872,10 +807,7 @@ test('the answer is said while it is written, and Stop stops the words and the v
 });
 
 test('the voice going on after the words are written keeps Stop, and stops on it', async () => {
-  const page = await talking({ ...READY, pieces: [...words('Paris is the capital.'), { kind: 'Done' }] });
-  await heard(page);
-  await page.waitForSelector('.card[data-state="answered"]');
-  await voiceSays(page, { kind: 'Speaking' });
+  const page = await spoken({ ...READY, pieces: [...words('Paris is the capital.'), { kind: 'Done' }] });
   assert.equal(await page.locator('.foot .state').innerText(), 'Speaking');
   assert.ok(await page.locator('#stop').isVisible());
   await page.click('#stop');
@@ -907,12 +839,17 @@ test('pressing again, or Enter, ends the question; Esc and Stop throw it away', 
   assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
 });
 
-test('Ctrl+Space talks from the keyboard', async () => {
-  const page = await open(READY);
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.keyboard.press('Control+Space');
-  await page.waitForFunction(() => window.__ch.record);
-  assert.deepEqual((await calls(page, 'record'))[0][1].talk, true);
+test('Ctrl+Space talks from the keyboard, in Ask and in Draw', async () => {
+  for (const pick of ['Ask', 'Draw']) {
+    const page = await open(READY);
+    await page.waitForSelector('.foot .state:text("Ready")');
+    await page.click(`.pick:text("${pick}")`);
+    await page.keyboard.press('Control+Space');
+    await page.waitForFunction(() => window.__ch.record);
+    assert.deepEqual((await calls(page, 'record'))[0][1].talk, true);
+    assert.equal(await page.locator('.pick[aria-pressed="true"]').innerText(), pick, 'the choice stays');
+    await page.close();
+  }
 });
 
 test('nothing said says so, and asks nothing', async () => {
@@ -923,53 +860,111 @@ test('nothing said says so, and asks nothing', async () => {
   assert.equal((await calls(page, 'ask')).length, 0);
 });
 
+test('a microphone that will not open says why', async () => {
+  const page = await open({ ...READY, replies: { record: { error: 'Something is already being written down. Wait for it, or stop it.' } } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('#mic');
+  await page.waitForSelector('.foot .state:text("Not heard")');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Something is already being written down. Wait for it, or stop it.');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+});
+
 test('pressing the microphone while it speaks stops the voice and listens', async () => {
-  const page = await talking({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
-  await heard(page);
-  await page.waitForSelector('.card[data-state="answered"]');
-  await voiceSays(page, { kind: 'Speaking' });
+  const page = await spoken();
   await page.evaluate(() => { delete window.__ch.record; });
   await page.click('#mic');
   assert.ok((await calls(page, 'stop_speaking')).length + (await calls(page, 'stop')).length >= 1, 'the voice was stopped');
   await page.waitForFunction(() => window.__ch.record);
-  assert.equal((await calls(page, 'record')).length, 2);
+  assert.equal(await records(page), 2);
   // the stopped voice ending later does not start a third turn or take the state back
   await voiceSays(page, { kind: 'Failed', text: 'Stopped.' });
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
 });
 
-test('keep talking listens again when the voice is done; off, it waits for a press', async () => {
-  for (const keep of [false, true]) {
-    const page = await open({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
-    await page.waitForSelector('.foot .state:text("Ready")');
-    assert.equal(await page.getAttribute('#keep', 'aria-pressed'), 'false', 'one turn per press unless asked');
-    if (keep) await page.click('#keep');
-    await page.click('#mic');
-    await page.waitForFunction(() => window.__ch.record);
-    await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
-    await heard(page);
-    await page.waitForSelector('.card[data-state="answered"]');
-    await voiceSays(page, { kind: 'Speaking' });
+test('in Draw, the words said are the picture: it draws, with no voice and no listening after', async () => {
+  const page = await talking(READY, 'Draw');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  await heard(page, 'a lighthouse on a cliff at dusk');
+  await page.waitForFunction(() => window.__ch.draw);
+  assert.equal((await calls(page, 'draw'))[0][1].prompt, 'a lighthouse on a cliff at dusk');
+  assert.equal((await calls(page, 'ask')).length, 0);
+  assert.equal(await page.getAttribute('.card', 'data-state'), 'drawing');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Drawing');
+  assert.equal(await page.locator('.asked').innerText(), 'a lighthouse on a cliff at dusk');
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 3, total: 8 }));
+  assert.ok(await page.locator('.asked').isVisible() && await page.evaluate(() => document.querySelector('.sheet').scrollTop) === 0, 'the description stays in sight');
+  await page.screenshot({ path: `${SHOTS}/dropdown-draw-by-voice.png` });
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await page.waitForTimeout(300);
+  assert.equal(await records(page), 1);
+});
+
+/* hands-free: a spoken conversation goes on like a call until it goes quiet, or you type, stop or start anew */
+test('a spoken conversation listens again by itself when the answer has been said', async () => {
+  const page = await spoken();
+  assert.equal(await records(page), 1, 'never while the answer is said');
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Say the next question');
+});
+
+test('when nothing is heard again, the microphone goes off and stays off', async () => {
+  const page = await spoken();
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  // the app gives up after 8 s with nothing said (horse-core talk::NOTHING)
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: 'Nothing was heard.' }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Ready');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Nothing heard, so the microphone is off');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+  await page.waitForTimeout(300);
+  assert.equal(await records(page), 2);
+  assert.equal((await calls(page, 'ask')).length, 1);
+});
+
+test('typing ends the hands-free conversation, also while it listens', async () => {
+  let page = await spoken();
+  await page.type('#q', 'x');
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForTimeout(300);
+  assert.equal(await records(page), 1, 'no listening after typing');
+  await page.close();
+  page = await spoken();
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.type('#q', 'And');
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false });
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+});
+
+test('typed questions are answered in words only, even in a spoken conversation', async () => {
+  const page = await spoken();
+  await page.click('#stop');
+  await page.fill('#q', 'And typed now?');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2 && document.querySelector('.card').dataset.state === 'answered');
+  assert.equal((await calls(page, 'ask'))[1][1].speak, false);
+});
+
+test('Stop, Esc or New while it speaks: it never listens again', async () => {
+  for (const how of ['stop', 'esc', 'new']) {
+    const page = await spoken();
+    if (how === 'stop') await page.click('#stop');
+    if (how === 'esc') await page.keyboard.press('Escape');
+    if (how === 'new') await page.click('#fresh');
     await voiceSays(page, { kind: 'Done' });
-    await page.waitForTimeout(200);
-    assert.equal((await calls(page, 'record')).length, keep ? 2 : 1, `keep talking ${keep}`);
-    if (keep) assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+    await page.waitForTimeout(250);
+    assert.equal(await records(page), 1, how);
     await page.close();
   }
 });
 
 test('New while it listens turns the microphone off, and nothing said then is asked', async () => {
-  // keep talking listens again after the answer, with New on the card
-  const page = await open({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('#keep');
-  await page.click('#mic');
-  await page.waitForFunction(() => window.__ch.record);
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
-  await heard(page);
-  await page.waitForSelector('.card[data-state="answered"]');
-  await voiceSays(page, { kind: 'Speaking' });
+  const page = await spoken();
   await voiceSays(page, { kind: 'Done' });
   await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
@@ -981,57 +976,248 @@ test('New while it listens turns the microphone off, and nothing said then is as
   assert.equal(await page.getAttribute('.card', 'data-talk'), null);
 });
 
-test('keep talking never listens while a picture is being drawn', async () => {
-  const page = await open({ ...READY, pieces: [...words('Paris.'), { kind: 'Done' }] });
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('#keep');
-  await page.click('#mic');
-  await page.waitForFunction(() => window.__ch.record);
-  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
-  await heard(page);
-  await page.waitForSelector('.card[data-state="answered"]');
-  await voiceSays(page, { kind: 'Speaking' });
+test('it never listens again while a picture is being drawn', async () => {
+  const page = await spoken();
   await page.click('.pick:text("Draw")');
   await page.fill('#q', 'a lighthouse');
   await page.press('#q', 'Enter');
   await page.waitForFunction(() => window.__ch.draw);
   await voiceSays(page, { kind: 'Done' });
   await page.waitForTimeout(200);
-  assert.equal((await calls(page, 'record')).length, 1, 'no listening during the drawing');
+  assert.equal(await records(page), 1, 'no listening during the drawing');
   assert.equal(await page.getAttribute('.card', 'data-state'), 'drawing');
 });
 
-test('typed questions answer in words only, unless the conversation was started by voice; the voice can be turned off', async () => {
-  const page = await open({ ...READY, pieces: [...words('Blue.'), { kind: 'Done' }] });
+/* Read aloud: any answer, when asked for */
+async function answered(text = 'Paris is **the** capital.') {
+  const page = await open({ ...READY, pieces: [...words(text), { kind: 'Done' }] });
   await page.waitForSelector('.foot .state:text("Ready")');
-  await page.fill('#q', 'Typed?');
+  await page.fill('#q', 'Capital of France?');
   await page.press('#q', 'Enter');
   await page.waitForSelector('.card[data-state="answered"]');
-  assert.equal((await calls(page, 'ask'))[0][1].speak, false);
-  assert.ok(!(await page.locator('#voice').isVisible()), 'no voice in a typed conversation');
-  await page.click('#fresh');
+  return page;
+}
+const aloudBtn = page => page.locator('.turn:not(.was) .aloud');
+
+test('an answer is read aloud only when asked, and pressing again stops it', async () => {
+  const page = await answered();
+  assert.equal((await calls(page, 'ask'))[0][1].speak, false, 'a typed question is answered in words');
+  assert.ok(await aloudBtn(page).isVisible());
+  assert.equal(await aloudBtn(page).innerText(), 'Read aloud');
+  await aloudBtn(page).click();
+  assert.deepEqual((await calls(page, 'say'))[0][1].text, 'Paris is **the** capital.');
+  assert.equal((await calls(page, 'say'))[0][1].answer, true);
+  assert.equal(await aloudBtn(page).innerText(), 'Stop reading');
+  assert.equal(await aloudBtn(page).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'speaking');
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Speaking' }));
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Level', level: 0.7 }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Reading aloud');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${SHOTS}/dropdown-read-aloud.png` });
+  await aloudBtn(page).click();
+  assert.equal((await calls(page, 'stop_speaking')).length, 1);
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  assert.equal(await aloudBtn(page).innerText(), 'Read aloud');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Stopped');
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
+  assert.equal(await records(page), 0, 'reading aloud never listens after');
+});
+
+test('an answer still being read moves up with its own Stop reading; the new answer reads itself', async () => {
+  const page = await answered();
+  await aloudBtn(page).click();
+  await page.fill('#q', 'And Italy?');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.turn.was').length === 1 && document.querySelector('.card').dataset.state === 'answered');
+  const old = page.locator('.turn.was .aloud');
+  assert.equal(await old.innerText(), 'Stop reading');
+  assert.equal(await aloudBtn(page).innerText(), 'Read aloud');
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Done' }));
+  assert.equal(await old.innerText(), 'Read aloud');
+  await aloudBtn(page).click();
+  assert.equal((await calls(page, 'say')).length, 2, 'the new answer is read, not the old one stopped');
+});
+
+test('Esc before the microphone is open throws the turn away, and a late start is ignored', async () => {
+  const page = await open(PARIS);
+  await page.waitForSelector('.foot .state:text("Ready")');
   await page.click('#mic');
   await page.waitForFunction(() => window.__ch.record);
+  await page.keyboard.press('Escape');
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.waitForTimeout(300);
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+  assert.notEqual(await page.locator('.foot .state').innerText(), 'Listening');
   await heard(page);
-  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2 && document.querySelector('.card').dataset.state === 'answered');
-  await page.fill('#q', 'And typed now?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 3 && document.querySelector('.card').dataset.state === 'answered');
-  assert.equal((await calls(page, 'ask'))[2][1].speak, true, 'spoken on in a conversation started by voice');
-  assert.equal(await page.getAttribute('#voice', 'aria-pressed'), 'true');
-  await page.screenshot({ path: `${SHOTS}/dropdown-talk-voice-on.png` });
-  await page.click('#voice');
-  assert.equal(await page.getAttribute('#voice', 'aria-pressed'), 'false');
-  assert.equal(await page.getAttribute('#voice', 'aria-label'), 'Voice off');
-  assert.ok((await calls(page, 'stop_speaking')).length >= 1);
-  await page.fill('#q', 'Quietly?');
-  await page.press('#q', 'Enter');
-  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 4 && document.querySelector('.card').dataset.state === 'answered');
-  assert.equal((await calls(page, 'ask'))[3][1].speak, false);
-  await page.click('#fresh');
-  assert.ok(!(await page.locator('#voice').isVisible()), 'New starts without a voice');
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'ask')).length, 0);
 });
+
+test('choosing Draw while the microphone listens draws what was said', async () => {
+  const page = await talking(PARIS);
+  await page.click('.pick:text("Draw")');
+  await heard(page, 'A red fox in snow');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'draw'));
+  assert.equal((await calls(page, 'draw'))[0][1].prompt, 'A red fox in snow');
+  assert.equal((await calls(page, 'ask')).length, 0);
+});
+
+test('reading aloud ends by itself; Stop and the microphone cut it', async () => {
+  const page = await answered();
+  await aloudBtn(page).click();
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Done' }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Read aloud');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+  await aloudBtn(page).click();
+  await page.click('#stop');
+  assert.equal((await calls(page, 'stop_speaking')).length, 1);
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  await aloudBtn(page).click();
+  await page.click('#mic');
+  assert.equal((await calls(page, 'stop_speaking')).length, 2);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'record'));
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+});
+
+test('a voice that cannot be made says why', async () => {
+  const page = await answered();
+  await aloudBtn(page).click();
+  await page.evaluate(() => window.__ch.say.onmessage({ kind: 'Failed', text: 'Could not play the sound.' }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Not said');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Could not play the sound.');
+});
+
+/* scroll back: the whole conversation on the card, newest at the bottom */
+async function conversation(n, text = 'Short answer.') {
+  const page = await open({ ...READY, pieces: [...words(text), { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  for (let i = 1; i <= n; i++) {
+    await page.fill('#q', `Question ${i}`);
+    await page.press('#q', 'Enter');
+    await page.waitForFunction(k => window.__calls.filter(c => c[0] === 'ask').length === k && document.querySelector('.card').dataset.state === 'answered', i);
+  }
+  return page;
+}
+const atBottom = page => page.evaluate(() => { const s = document.querySelector('.sheet'); return s.scrollHeight - s.scrollTop - s.clientHeight < 4; });
+
+test('earlier questions and answers stay above the newest, and each can be read aloud', async () => {
+  const page = await conversation(3);
+  assert.deepEqual(await page.locator('.past .q').allInnerTexts(), ['Question 1', 'Question 2']);
+  assert.deepEqual(await page.locator('.past .a').allInnerTexts(), ['Short answer.', 'Short answer.']);
+  assert.equal(await page.locator('.asked').innerText(), 'Question 3');
+  await page.locator('.past .aloud').first().click();
+  assert.equal((await calls(page, 'say'))[0][1].text, 'Short answer.');
+});
+
+test('a long conversation scrolls in the card and follows the newest words', async () => {
+  const page = await conversation(4, 'Line. '.repeat(60));
+  const box = await page.locator('.card').boundingBox();
+  assert.ok(box.y + box.height <= 800, 'the card stays on the screen');
+  assert.ok(await page.evaluate(() => { const s = document.querySelector('.sheet'); return s.scrollHeight > s.clientHeight; }));
+  assert.ok(await atBottom(page));
+  assert.ok(!(await page.locator('#newest').isVisible()));
+  await page.screenshot({ path: `${SHOTS}/dropdown-conversation.png` });
+});
+
+test('scrolled up to read, new words never pull you down; Newest goes back', async () => {
+  const long = words(...Array.from({ length: 30 }, () => 'Line of words. '));
+  const page = await open({ ...READY, pieces: [...long, { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.fill('#q', 'First');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  await page.fill('#q', 'Second');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => document.querySelector('.answer').textContent.length > 30);
+  await page.locator('.sheet').hover();
+  await page.mouse.wheel(0, -2000);
+  await page.waitForFunction(() => document.querySelector('.sheet').scrollTop === 0);
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.evaluate(() => document.querySelector('.sheet').scrollTop), 0, 'left where the reader is');
+  assert.ok(await page.locator('#newest').isVisible());
+  await page.click('#newest');
+  assert.ok(await atBottom(page));
+  assert.ok(!(await page.locator('#newest').isVisible()));
+});
+
+test('a picture stays in the conversation above the next question, and New clears it all', async () => {
+  const page = await open({ ...READY, pieces: [...words('A lighthouse.'), { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('.pick:text("Draw")');
+  await page.fill('#q', 'a lighthouse');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.draw);
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Done', path: '/p/a.png', image: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }));
+  await page.waitForSelector('.card[data-state="drawn"]');
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'what is in it?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.past img').count(), 1);
+  assert.equal(await page.locator('.past .q').innerText(), 'a lighthouse');
+  assert.equal(await page.locator('.past canvas, .past [id]').count(), 0, 'no copies of the live parts');
+  await page.click('#fresh');
+  assert.equal(await page.locator('.past *').count(), 0);
+  assert.equal(await page.locator('.asked').innerText(), '');
+});
+
+/* the live strands: they move only while the machine listens, speaks, or thinks */
+const strands = page => page.evaluate(() => document.querySelector('#live').toDataURL());
+const frames = page => page.evaluate(() => window.__raf);
+async function moving(page) {
+  const a = await strands(page);
+  await page.waitForTimeout(200);
+  return a !== await strands(page);
+}
+async function stillAtRest(page) {
+  await page.waitForTimeout(1200);  // an answer's trace finishes drawing first
+  const n = await frames(page);
+  await page.waitForTimeout(500);
+  return (await frames(page)) === n;
+}
+
+test('the live strands move while it listens and speaks, and stop entirely at rest', async () => {
+  const page = await talking(PARIS);
+  assert.equal(await page.getAttribute('.card', 'data-live'), 'listen');
+  assert.ok(await page.locator('#live').isVisible());
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Level', level: 0.8 }));
+  assert.ok(await moving(page), 'listening moves');
+  await heard(page);
+  await page.waitForSelector('.card[data-state="answered"]');
+  await voiceSays(page, { kind: 'Speaking' });
+  assert.equal(await page.getAttribute('.card', 'data-live'), 'speak');
+  assert.ok(await moving(page), 'speaking moves');
+  await page.click('#stop');
+  assert.equal(await page.getAttribute('.card', 'data-live'), null);
+  assert.ok(!(await page.locator('#live').isVisible()));
+  assert.ok(await stillAtRest(page), 'no frames at rest');
+});
+
+test('thinking and writing: one strand draws itself, gone when the answer is done', async () => {
+  const many = words(...Array.from({ length: 20 }, (_, i) => `w${i} `));
+  const page = await open({ ...READY, pieces: [{ kind: 'Thinking' }, ...many, { kind: 'Done' }] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.fill('#q', 'Hard one');
+  await page.press('#q', 'Enter');
+  assert.equal(await page.getAttribute('.card', 'data-live'), 'think');
+  assert.ok(await moving(page));
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.getAttribute('.card', 'data-live'), null);
+  assert.ok(await stillAtRest(page));
+});
+
+test('with reduced motion the strands hold still', async () => {
+  const page = await talking({ ...PARIS, reduce: true });
+  assert.equal(await page.getAttribute('.card', 'data-live'), 'listen');
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Level', level: 0.8 }));
+  assert.ok(!(await moving(page)), 'held still');
+  const n = await frames(page);
+  await page.waitForTimeout(300);
+  assert.equal(await frames(page), n);
+});
+
 
 test('All sheets opens the full app, quietly, when nothing is being made', async () => {
   const many = words(...Array.from({ length: 30 }, (_, i) => `w${i} `));
