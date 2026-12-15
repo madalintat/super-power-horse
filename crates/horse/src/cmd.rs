@@ -23,6 +23,7 @@ pub enum Cmd {
         out: Option<std::path::PathBuf>,
     },
     Help,
+    Version,
 }
 
 pub const USAGE: &str = "Usage: horse [command]
@@ -39,7 +40,8 @@ pub const USAGE: &str = "Usage: horse [command]
   serve     run the models without the app, until Ctrl-C
   draw ...  draw a picture of what you describe, into Pictures
   listen F  write down the words spoken in recording F (sound or video)
-  speak ... say the words out loud; speak -o F ... writes them spoken into F instead";
+  speak ... say the words out loud; speak -o F ... writes them spoken into F instead
+  --version which version this is";
 
 /// Takes the arguments as the OS gives them: file names stay as they are,
 /// even when they are not UTF-8; the rest is read as text.
@@ -94,6 +96,7 @@ pub fn parse<S: AsRef<std::ffi::OsStr>>(raw: &[S]) -> Result<Cmd, String> {
             }
         }
         Some("help" | "-h" | "--help") => Ok(Cmd::Help),
+        Some("version" | "-V" | "--version") => Ok(Cmd::Version),
         Some(other) => Err(format!("horse has no command \"{other}\".\n\n{USAGE}")),
     }
 }
@@ -120,6 +123,8 @@ mod tests {
         assert_eq!(parse(&args(&["serve"])), Ok(Cmd::Serve));
         assert_eq!(parse(&args(&["quit"])), Ok(Cmd::Quit));
         assert_eq!(parse(&args(&["--help"])), Ok(Cmd::Help));
+        assert_eq!(parse(&args(&["--version"])), Ok(Cmd::Version));
+        assert_eq!(parse(&args(&["-V"])), Ok(Cmd::Version));
         assert_eq!(
             parse(&args(&["draw", "a", "red fox", "in snow"])),
             Ok(Cmd::Draw("a red fox in snow".into()))
