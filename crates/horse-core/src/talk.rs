@@ -50,9 +50,18 @@ const PAUSE_AFTER_CUT: usize = 25;
 const PAUSE_LONGEST: usize = 94;
 /// Speech for this long (128 ms) counts as having said something.
 const VOICED: usize = 4;
-/// Speech for less than this long in all (416 ms) is not a turn: a cough, a word
-/// from the next room. The listening goes on, and the turn starts after it.
-const MIN_SPEECH: usize = 13;
+/// How sure the speech model must be of a chunk for it to be sure speech.
+const SURE: f32 = 0.8;
+/// A turn needs this many chunks of sure speech in a row (160 ms); without them it
+/// is not a turn: the listening goes on, and the turn starts after it. Measured on
+/// Silero (`ears::measure`): the app's own voice saying one word ("Yes.", "No.",
+/// "Yeah.") gives 11 to 16 in a row; a mains hum, a fan, pink or brown noise give
+/// none; a steady tone, loud or soft, and chords changing give at most 1, when they
+/// start or change.
+// shortcut: music with a beat fools Silero after some seconds (runs of 100 in a row
+// on chords pulsing at 2 Hz); the words filter and the sureness on the page catch what
+// it makes of them; look at the loudness rising and falling at syllable rate if it bites
+const SURE_RUN: usize = 5;
 /// The most audio the turn model reads.
 const LAST: usize = 8 * 16000;
 /// Speech over the app's voice for this long (96 ms) is the person cutting in.
@@ -95,6 +104,9 @@ pub struct Turn<'a> {
     start: usize,
     /// The speech model's sureness summed over the chunks heard as speech.
     sure_sum: f32,
+    /// Chunks of sure speech in a row, and whether the turn has had SURE_RUN of them.
+    run: usize,
+    spoke: bool,
 }
 
 impl<'a> Turn<'a> {
@@ -129,6 +141,8 @@ impl<'a> Turn<'a> {
             heard: 0,
             start: 0,
             sure_sum: 0.0,
+            run: 0,
+            spoke: false,
         }
     }
 
@@ -203,7 +217,8 @@ impl<'a> Turn<'a> {
                 // and only loud: the start of an answer can leak through the echo canceller as speech
                 let chunk = &self.audio[self.audio.len() - CHUNK..];
                 let loud = chunk.iter().any(|x| x.abs() >= CUT_IN_LOUD);
-                self.over = if p >= 0.5 && loud { self.over + 1 } else { 0 };
+                // and only sure: a tone or chords starting can seem speech for a chunk
+                self.over = if p >= SURE && loud { self.over + 1 } else { 0 };
                 if self.over < CUT_IN {
                     // nothing before what a cut-in keeps is ever read
                     let keep = CUT_IN * CHUNK + BEFORE_CUT;
@@ -217,13 +232,15 @@ impl<'a> Turn<'a> {
                 self.audio
                     .drain(..self.audio.len().saturating_sub(CUT_IN * CHUNK + BEFORE_CUT));
                 (self.chunks, self.voiced, self.in_speech) = (0, self.over, true);
-                self.sure_sum = self.over as f32 * p;
+                (self.sure_sum, self.spoke) = (self.over as f32 * p, true);
                 // the rest of what was read is already the person's turn
                 heard = Heard::CutIn;
                 continue;
             }
             // a little less sure is enough to stay in speech than to start it, as Silero advises
             self.in_speech = p >= 0.5 || (self.in_speech && p >= 0.35);
+            self.run = if p >= SURE { self.run + 1 } else { 0 };
+            self.spoke |= self.run >= SURE_RUN;
             if self.in_speech {
                 self.voiced += 1;
                 self.sure_sum += p;
@@ -245,7 +262,7 @@ impl<'a> Turn<'a> {
             if self.pause >= PAUSE_LONGEST && self.enough() {
                 return Heard::Over;
             }
-            if self.voiced < VOICED && self.chunks * CHUNK >= NOTHING * FRAME {
+            if !self.spoke && self.chunks * CHUNK >= NOTHING * FRAME {
                 return Heard::Nothing;
             }
             // only the last 8 s are ever read
@@ -259,7 +276,7 @@ impl<'a> Turn<'a> {
     /// Over a pause: was there speech enough for a turn? If not, it is forgotten
     /// and the turn starts again from here.
     fn enough(&mut self) -> bool {
-        if self.voiced >= MIN_SPEECH {
+        if self.spoke {
             return true;
         }
         (self.voiced, self.pause, self.asked, self.sure_sum) = (0, 0, false, 0.0);
@@ -277,7 +294,7 @@ impl<'a> Turn<'a> {
         if self.voice && !on {
             self.start = self.heard;
             (self.chunks, self.voiced, self.pause, self.in_speech) = (0, 0, 0, false);
-            self.sure_sum = 0.0;
+            (self.sure_sum, self.run, self.spoke) = (0.0, 0, false);
         }
         self.voice = on && !self.cut;
     }
@@ -289,8 +306,11 @@ impl<'a> Turn<'a> {
 
     /// How sure the speech model was, on average, while the person spoke: 0 to 1.
     pub fn sure(&self) -> f32 {
-        if self.judge.is_none() || self.voiced == 0 {
-            return 1.0;
+        match (&self.judge, self.voiced) {
+            (None, _) => return 1.0,
+            // models listening and nothing they took for speech
+            (_, 0) => return 0.0,
+            _ => {}
         }
         self.sure_sum / self.voiced as f32
     }
@@ -300,8 +320,12 @@ impl<'a> Turn<'a> {
 pub const MISHEARD: &str = "Didn't catch that.";
 
 /// Words a speech model writes from noise or from nothing at all.
-pub fn misheard(text: &str) -> bool {
-    const MADE_UP: &[&str] = &[
+/// Words people say too ("Thank you.", "Bye.") are dropped only when the speech
+/// model was not `sure` (0 to 1) it heard speech.
+pub fn misheard(text: &str, sure: f32) -> bool {
+    // what speech models write from noise and silence, and what people say as an answer too
+    const MADE_UP: &[&str] = &["blank_audio", "music", "silence", "applause", "noise"];
+    const ALSO_SAID: &[&str] = &[
         "thank you",
         "thank you very much",
         "thanks",
@@ -309,20 +333,6 @@ pub fn misheard(text: &str) -> bool {
         "thanks for watching",
         "you",
         "bye",
-        "uh",
-        "um",
-        "uh huh",
-        "hmm",
-        "hm",
-        "mm",
-        "mhm",
-        "ah",
-        "oh",
-        "er",
-        "huh",
-        "blank_audio",
-        "music",
-        "silence",
     ];
     let words: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c == '-')
@@ -336,6 +346,7 @@ pub fn misheard(text: &str) -> bool {
     let fillers = ["uh", "um", "hmm", "hm", "mm", "er", "ah", "oh"];
     words.is_empty()
         || MADE_UP.contains(&joined.as_str())
+        || (sure < SURE && ALSO_SAID.contains(&joined.as_str()))
         || words.iter().all(|w| fillers.contains(&w.as_str()))
         // one phrase over and over: what a speech model loops on in noise
         || (1..=words.len() / 3).any(|n| {
@@ -888,9 +899,9 @@ mod tests {
     }
 
     #[test]
-    fn under_0_4_s_of_speech_is_not_a_turn_and_the_listening_goes_on() {
-        // a cough, a word from the next room: 0.3 s of speech, then quiet
-        let s = [tone(0.5, 0.0005), tone(0.3, 0.3), tone(9.0, 0.0005)].concat();
+    fn a_blip_is_not_a_turn_but_a_one_word_answer_is() {
+        // a cough, a click of a word from the next room: 0.1 s, then quiet
+        let s = [tone(0.5, 0.0005), tone(0.1, 0.3), tone(9.0, 0.0005)].concat();
         let mut j = Fake {
             finished: 0.9,
             asked: 0,
@@ -898,10 +909,13 @@ mod tests {
         let (h, at) = run_with(&s, &mut j).unwrap();
         assert_eq!(h, Heard::Nothing, "never Over: the blip is not a question");
         assert!((7.9..=8.2).contains(&at), "gave up at {at} s");
+        // "Yes.": the app's own voice says it with 0.4 s of speech, Silero sure of 0.35 s of it
+        let s = [tone(0.5, 0.0005), tone(0.3, 0.3), tone(2.0, 0.0005)].concat();
+        assert_eq!(run_with(&s, &mut j).map(|h| h.0), Some(Heard::Over));
         // the blip, then a real question: the question is the turn, from its start
         let s = [
             tone(0.5, 0.0005),
-            tone(0.3, 0.3),
+            tone(0.1, 0.3),
             tone(1.5, 0.0005),
             tone(1.0, 0.3),
             tone(2.0, 0.0005),
@@ -914,32 +928,68 @@ mod tests {
         assert!(over.is_some());
         let start = t.start() as f32 / RATE as f32;
         assert!(
-            (0.8..2.3).contains(&start),
+            (0.6..2.1).contains(&start),
             "starts after the blip: {start}"
         );
     }
 
-    #[test]
-    fn how_sure_the_speech_model_was_is_kept_for_the_turn() {
-        struct Unsure;
-        impl Judge for Unsure {
-            fn reset(&mut self) {}
-            fn speech(&mut self, chunk: &[f32]) -> f32 {
-                if chunk.iter().any(|x| x.abs() > 0.1) {
-                    0.55
-                } else {
-                    0.05
-                }
-            }
-            fn finished(&mut self, _: &[f32]) -> f32 {
-                0.9
+    /// Like Silero on a hum, a tone or music: speech-ish for moments, never sure.
+    struct Unsure;
+    impl Judge for Unsure {
+        fn reset(&mut self) {}
+        fn speech(&mut self, chunk: &[f32]) -> f32 {
+            if chunk.iter().any(|x| x.abs() > 0.1) {
+                0.7
+            } else {
+                0.05
             }
         }
+        fn finished(&mut self, _: &[f32]) -> f32 {
+            0.9
+        }
+    }
+
+    #[test]
+    fn sound_the_speech_model_is_never_sure_of_is_not_a_turn_nor_a_cut_in() {
+        // music with a beat: on and off, half-heartedly speech, for 10 s
+        let beat: Vec<i16> = (0..10)
+            .flat_map(|_| [tone(0.6, 0.3), tone(0.4, 0.0005)].concat())
+            .collect();
+        let mut u = Unsure;
+        let mut t = Turn::with(&mut u);
+        let mut seen = None;
+        for (i, c) in beat.chunks(RATE / 10).enumerate() {
+            match t.hear(c) {
+                Heard::Listening => {}
+                h => {
+                    seen = Some((h, (i + 1) as f32 / 10.0));
+                    break;
+                }
+            }
+        }
+        let (h, at) = seen.unwrap();
+        assert_eq!(h, Heard::Nothing);
+        assert!((7.9..=8.2).contains(&at), "gave up at {at} s");
+        // a loud steady tone over the app's voice never cuts in
+        let mut t = Turn::with(&mut u);
+        t.voice(true);
+        assert!(tone(5.0, 0.5)
+            .chunks(CHUNK)
+            .all(|c| t.hear(c) == Heard::Listening));
+    }
+
+    #[test]
+    fn how_sure_the_speech_model_was_is_kept_for_the_turn() {
         let s = [tone(0.3, 0.0005), tone(1.0, 0.3), tone(2.0, 0.0005)].concat();
         let mut u = Unsure;
         let mut t = Turn::with(&mut u);
-        assert!(s.chunks(1600).any(|c| t.hear(c) == Heard::Over));
-        assert!((0.5..0.6).contains(&t.sure()), "{}", t.sure());
+        // ended by the person (pressing again) while it spoke: kept, with how unsure it was
+        s[..(1.3 * RATE as f32) as usize]
+            .chunks(1600)
+            .for_each(|c| {
+                t.hear(c);
+            });
+        assert!((0.65..0.75).contains(&t.sure()), "{}", t.sure());
         let mut j = Fake {
             finished: 0.9,
             asked: 0,
@@ -952,39 +1002,52 @@ mod tests {
 
     #[test]
     fn what_speech_models_make_up_from_noise_is_not_a_question() {
+        // never speech, however sure
         for junk in [
             "",
             "  ",
             ".",
             "...",
             "?",
-            "Thank you.",
-            "Thank you for watching!",
-            "thanks for watching",
-            "you",
-            "You.",
             "Uh.",
             "Hmm...",
             "Um, uh.",
             "[BLANK_AUDIO]",
             "(music)",
-            "Bye.",
             "Thank you. Thank you. Thank you.",
             "the the the the",
             "I'm going to go to the store. I'm going to go to the store. I'm going to go to the store.",
         ] {
-            assert!(misheard(junk), "{junk:?} should be dropped");
+            assert!(misheard(junk, 1.0), "{junk:?} should be dropped");
+        }
+        // what speech models write from noise, but people say too: dropped only when unsure
+        for maybe in [
+            "Thank you.",
+            "Thank you for watching!",
+            "thanks for watching",
+            "you",
+            "You.",
+            "Bye.",
+            "Thanks.",
+        ] {
+            assert!(misheard(maybe, 0.6), "{maybe:?} unsure should be dropped");
+            assert!(
+                !misheard(maybe, 0.97),
+                "{maybe:?} said clearly is an answer"
+            );
         }
         for real in [
             "Yes.",
+            "No.",
+            "Okay.",
+            "Yeah.",
             "What is the capital of France?",
             "Draw me a picture of a horse.",
-            "What do you think about this picture?",
             "Thank you, and what about Rome?",
             "No, no, I meant the other one.",
             "Describe it.",
         ] {
-            assert!(!misheard(real), "{real:?} is speech");
+            assert!(!misheard(real, 0.6), "{real:?} is speech");
         }
     }
 

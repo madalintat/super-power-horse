@@ -261,7 +261,7 @@ pub fn record(
                 &stop,
             )
             // what a speech model makes up from noise is never a question
-            .and_then(|w| match talk && horse_core::talk::misheard(&w) {
+            .and_then(|w| match talk && horse_core::talk::misheard(&w, sure) {
                 true => Err(horse_core::talk::MISHEARD.to_string()),
                 false => Ok(w),
             })
