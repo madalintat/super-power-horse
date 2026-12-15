@@ -223,3 +223,7 @@ docs/plans          how each slice is built
 ```
 
 Super Power Horse stands on [llama.cpp](https://github.com/ggml-org/llama.cpp) and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The models it downloads keep their own licences, listed in plain words before anything is fetched.
