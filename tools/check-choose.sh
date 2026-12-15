@@ -20,7 +20,7 @@ run() {
     tail -15 "$LOGS/$name"; echo "FAIL: $name"; exit 1
   fi
 }
-run kokoro CHECK_SHOT=choose-kokoro
+run kokoro CHECK_VOICE="$HOME/models/voices/Kokoro-82M-GGUF" CHECK_SHOT=choose-kokoro
 run pocket-tts CHECK_VOICE="$TRIED/pocket-tts-without-voice-cloning" CHECK_SPEAKER=alba CHECK_SHOT=choose-pocket
 run zonos3 CHECK_VOICE="$TRIED/ZONOS3-Mini-GGUF" CHECK_SHOT=choose-zonos3
 # Gemma 4 E2B hears speech too: it writes the questions down instead of Cohere Transcribe

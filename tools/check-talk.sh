@@ -24,7 +24,7 @@ cleanup() {
   [ -n "$T" ] && pkill -f "$T/q" 2>/dev/null || true
   [ -n "$M2" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M2" || true
   [ -n "$M1" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M1" || true
-  [ -n "$T" ] && { for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; rm -rf "$T"; } || true
+  [ -n "$T" ] && { for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; [ -n "${CHECK_KEEP:-}" ] && echo "kept: $T" || rm -rf "$T"; } || true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM

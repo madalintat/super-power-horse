@@ -358,7 +358,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let pidfile = d.path().join("instance");
         let e = Engine::start(
-            &fake_bin(d.path(), &format!("sleep 60 & echo $! > '{}'; wait", pidfile.display())),
+            &fake_bin(
+                d.path(),
+                &format!("sleep 60 & echo $! > '{}'; wait", pidfile.display()),
+            ),
             &[],
             d.path(),
         )
@@ -368,7 +371,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(50));
-        let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+        let pid = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .to_string();
         assert!(Path::new(&format!("/proc/{pid}")).exists());
         drop(e);
         let t = Instant::now();
