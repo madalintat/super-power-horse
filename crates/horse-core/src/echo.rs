@@ -10,8 +10,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub struct Echo {
-    pid: i32,
-    conf: std::path::PathBuf,
+    _process: Running,
+    /// Its config, private to us and gone with it.
+    _conf: tempfile::NamedTempFile,
     /// The microphone with the app's voice taken out, to record from.
     pub source: String,
     /// The speakers, through the canceller, to play the voice into.
@@ -59,49 +60,103 @@ context.modules = [
     )
 }
 
-impl Echo {
-    /// Starts the canceller on `mic` and `speaker` (the default ones when None).
-    /// A named microphone with no named speakers is refused: a check's virtual
-    /// microphone must never be paired with the real speakers.
-    pub fn load(mic: Option<&str>, speaker: Option<&str>) -> Result<Echo, String> {
-        if mic.is_some() && speaker.is_none() {
-            return Err("A microphone was named, but no speakers.".into());
-        }
-        let mic = match mic {
-            Some(m) => m.to_string(),
-            None => pactl(&["get-default-source"])?,
-        };
-        let speaker = match speaker {
-            Some(s) => s.to_string(),
-            None => pactl(&["get-default-sink"])?,
-        };
-        let name = format!("horse_echo_{}", std::process::id());
-        let conf_path = std::env::temp_dir().join(format!("{name}.conf"));
-        std::fs::write(&conf_path, conf(&name, &mic, &speaker)).map_err(|e| e.to_string())?;
-        // PDEATHSIG follows the thread that spawns it: this one lives as long as the canceller
-        let (tx, rx) = std::sync::mpsc::channel();
-        let path = conf_path.clone();
-        std::thread::spawn(move || {
-            let child = crate::router::spawn_tied(
-                Command::new("pipewire")
-                    .arg("-c")
-                    .arg(&path)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null()),
-            );
-            match child {
-                Ok(mut c) => {
-                    let _ = tx.send(Ok(c.id() as i32));
-                    let _ = c.wait();
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(format!("The echo canceller could not start: {e}")));
+/// The microphone and speakers a canceller joins: `mic` and `speaker`, or the
+/// default ones when None. A named microphone with no named speakers is refused:
+/// a check's virtual microphone must never be paired with the real speakers.
+pub fn devices(mic: Option<&str>, speaker: Option<&str>) -> Result<(String, String), String> {
+    if mic.is_some() && speaker.is_none() {
+        return Err("A microphone was named, but no speakers.".into());
+    }
+    let mic = match mic {
+        Some(m) => m.to_string(),
+        None => pactl(&["get-default-source"])?,
+    };
+    let speaker = match speaker {
+        Some(s) => s.to_string(),
+        None => pactl(&["get-default-sink"])?,
+    };
+    Ok((mic, speaker))
+}
+
+/// `text` in a new file of its own in `dir`, readable by us alone and removed
+/// when dropped: a PipeWire config can run programs, so none can be slipped in.
+fn conf_file(dir: &std::path::Path, text: &str) -> Result<tempfile::NamedTempFile, String> {
+    use std::io::Write;
+    let mut f = tempfile::Builder::new()
+        .prefix("horse-echo-")
+        .suffix(".conf")
+        .tempfile_in(dir)
+        .map_err(|e| format!("The echo canceller's settings could not be written: {e}"))?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(f)
+}
+
+/// A program that runs until this is dropped, then is killed and reaped: never
+/// signalled by a number that may by then be another process's.
+struct Running {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    waiter: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(mut cmd: Command) -> Result<Running, String> {
+        let (ready, started) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // PDEATHSIG follows the thread that spawns it: this one lives as long as the program
+        let waiter = std::thread::spawn(move || {
+            let mut child = match crate::router::spawn_tied(&mut cmd) {
+                Ok(c) => c,
+                Err(e) => return drop(ready.send(Err(e.to_string()))),
+            };
+            let _ = ready.send(Ok(()));
+            loop {
+                match stopped.recv_timeout(Duration::from_millis(100)) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if !matches!(child.try_wait(), Ok(None)) {
+                            return;
+                        }
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
                 }
             }
         });
+        started.recv().map_err(|e| e.to_string())??;
+        Ok(Running {
+            stop: Some(stop),
+            waiter: Some(waiter),
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(w) = self.waiter.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+impl Echo {
+    /// Starts the canceller between `mic` and `speaker`.
+    pub fn load(mic: &str, speaker: &str) -> Result<Echo, String> {
+        let name = format!("horse_echo_{}", std::process::id());
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let conf = conf_file(&dir, &conf(&name, mic, speaker))?;
+        let mut cmd = Command::new("pipewire");
+        cmd.arg("-c")
+            .arg(conf.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         let echo = Echo {
-            pid: rx.recv().map_err(|e| e.to_string())??,
-            conf: conf_path,
+            _process: Running::start(cmd)?,
+            _conf: conf,
             source: format!("{name}_mic"),
             sink: format!("{name}_speaker"),
         };
@@ -119,10 +174,48 @@ impl Echo {
     }
 }
 
-impl Drop for Echo {
-    fn drop(&mut self) {
-        unsafe { libc::kill(self.pid, libc::SIGTERM) };
-        let _ = std::fs::remove_file(&self.conf);
+/// The echo canceller of the spoken conversation going on, if one is.
+pub struct Conversation<E = Echo> {
+    echo: Option<(String, String, E)>,
+}
+
+impl<E> Default for Conversation<E> {
+    fn default() -> Self {
+        Conversation { echo: None }
+    }
+}
+
+impl<E> Conversation<E> {
+    /// The canceller between `mic` and `speaker`, started by `start` unless the one
+    /// running joins just those: the defaults may have changed since (headphones in or out).
+    pub fn on(
+        &mut self,
+        mic: &str,
+        speaker: &str,
+        start: impl FnOnce() -> Result<E, String>,
+    ) -> Result<&E, String> {
+        if !self
+            .echo
+            .as_ref()
+            .is_some_and(|(m, s, _)| m == mic && s == speaker)
+        {
+            // the old one goes first: the new one takes its names
+            self.echo = None;
+            self.echo = Some((mic.to_string(), speaker.to_string(), start()?));
+        }
+        Ok(&self.echo.as_ref().unwrap().2)
+    }
+
+    /// The canceller, if one runs.
+    pub fn get(&self) -> Option<&E> {
+        self.echo.as_ref().map(|(_, _, e)| e)
+    }
+
+    /// The conversation is over unless a talk turn listens or its answer is being said.
+    pub fn settle(&mut self, listening: bool, answer_said: bool) {
+        if !listening && !answer_said {
+            self.echo = None;
+        }
     }
 }
 
@@ -183,6 +276,93 @@ mod tests {
 
     #[test]
     fn a_named_microphone_never_meets_the_real_speakers() {
-        assert!(Echo::load(Some("horse_check_1_mic"), None).is_err());
+        assert!(devices(Some("horse_check_1_mic"), None).is_err());
+    }
+
+    #[test]
+    fn its_settings_are_ours_alone_and_go_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let a = conf_file(d.path(), "x").unwrap();
+        let b = conf_file(d.path(), "y").unwrap();
+        assert_ne!(a.path(), b.path());
+        assert_eq!(a.path().parent(), Some(d.path()));
+        assert_eq!(
+            std::fs::metadata(a.path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_to_string(a.path()).unwrap(), "x");
+        let gone = a.path().to_path_buf();
+        drop(a);
+        assert!(!gone.exists());
+    }
+
+    #[test]
+    fn stopping_it_kills_its_own_process_and_no_other() {
+        let r = Running::start({
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        })
+        .unwrap();
+        let pid = std::process::Command::new("pgrep")
+            .args(["-P", &std::process::id().to_string(), "-x", "sleep"])
+            .output()
+            .unwrap();
+        let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
+        assert!(!pid.is_empty());
+        let t = Instant::now();
+        drop(r);
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "killed and reaped"
+        );
+    }
+
+    /// A stand-in canceller that counts how many run.
+    struct Fake(std::rc::Rc<std::cell::Cell<i32>>);
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+
+    #[test]
+    fn a_conversation_follows_the_default_devices_and_ends_when_nothing_needs_it() {
+        let running = std::rc::Rc::new(std::cell::Cell::new(0));
+        let start = |n: &std::rc::Rc<std::cell::Cell<i32>>| {
+            let n = n.clone();
+            move || {
+                n.set(n.get() + 1);
+                Ok(Fake(n))
+            }
+        };
+        let mut c = Conversation::default();
+        c.on("mic", "speakers", start(&running)).unwrap();
+        c.on("mic", "speakers", || panic!("the same devices: kept"))
+            .unwrap();
+        assert_eq!(running.get(), 1);
+        // headphones plugged in: a new canceller on them, the old one gone
+        let before = running.get();
+        c.on("mic", "headphones", start(&running)).unwrap();
+        assert_eq!((before, running.get()), (1, 1));
+        c.on("mic", "headphones", || {
+            panic!("the headphones' one is kept")
+        })
+        .unwrap();
+        assert!(
+            c.echo.as_ref().is_some_and(|(_, s, _)| s == "headphones"),
+            "on the headphones now"
+        );
+        c.settle(true, false);
+        c.settle(false, true);
+        assert!(
+            c.get().is_some(),
+            "kept while a turn listens or the answer is said"
+        );
+        c.settle(false, false);
+        assert!(c.get().is_none());
+        assert_eq!(running.get(), 0);
     }
 }

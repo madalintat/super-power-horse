@@ -23,25 +23,26 @@ set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2")
 PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
 PIPER_VOICE=${PIPER_VOICE:-$HOME/.cache/sph-listen-tts/en_US-lessac-medium.onnx}
-REAL=$XDG_RUNTIME_DIR
 PW_PLAY=$(command -v pw-play)
 # names of its own, so a check running beside it never shares its microphone
 V=horse_check_$$
 # the app's speakers are a virtual one too, which the virtual microphone hears like a room;
 # the app's own echo canceller reaches PipeWire too, and only ever joins these two
-export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=${V}_mic HORSE_SPEAKER=${V}_speaker PULSE_SERVER="unix:$REAL/pulse/native"
+export HORSE_MIC=${V}_mic HORSE_SPEAKER=${V}_speaker
 BARGE=${CHECK_BARGE:-}
-MODS= T=
+T=
 # cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
 cleanup() {
   [ -n "$T" ] && pkill -f "$T/q" 2>/dev/null || true
   [ -n "$T" ] && pkill -f "$T/heard" 2>/dev/null || true
-  for m in $MODS; do XDG_RUNTIME_DIR=$REAL pactl unload-module "$m" || true; done
+  command -v sound_stop > /dev/null && sound_stop
   [ -n "$T" ] && { for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; [ -n "${CHECK_KEEP:-}" ] && echo "kept: $T" || rm -rf "$T"; } || true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
+# all of it on a PipeWire of the check's own: the real one is never touched
+. "$(dirname "$0")/private-sound.sh"
 echo "What is the capital of France? Answer in one short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q1.wav" 2>/dev/null
 echo "And what is the capital of Italy, in one short sentence?" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
 # the third stops to think for 1.5 s in the middle of its sentence: it must be heard whole, not cut at the pause
@@ -70,9 +71,10 @@ if [ -n "$BARGE" ]; then
   Q=2 LAST=4 TURNS=3
 fi
 
-load() { m=$(XDG_RUNTIME_DIR=$REAL pactl load-module "$@"); MODS="$m $MODS"; }
+load() { pactl load-module "$@" > /dev/null; }
 load module-null-sink sink_name=$V sink_properties=device.description=horse-check
-load module-remap-source master=$V.monitor source_name=${V}_mic source_properties=device.description=horse-check-mic
+# a sound device, not a filter: WirePlumber drops a recording pinned to a filter
+load module-remap-source master=$V.monitor source_name=${V}_mic "source_properties=device.description=horse-check-mic device.class=sound"
 load module-null-sink sink_name=${V}_speaker sink_properties=device.description=horse-check-speaker
 load module-loopback source=${V}_speaker.monitor sink=$V latency_msec=20
 load module-null-sink sink_name=${V}_person sink_properties=device.description=horse-check-person
@@ -81,7 +83,7 @@ load module-loopback source=${V}_person.monitor sink=$V latency_msec=20
 load module-null-sink sink_name=${V}_both channels=2 channel_map=front-left,front-right sink_properties=device.description=horse-check-both
 load module-loopback source=${V}_speaker.monitor sink=${V}_both channels=1 channel_map=front-left remix=false latency_msec=20
 load module-loopback source=${V}_person.monitor sink=${V}_both channels=1 channel_map=front-right remix=false latency_msec=20
-XDG_RUNTIME_DIR=$REAL pactl list short sources | grep -q "${V}_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
+pactl list short sources | grep -q "${V}_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
 
 # the stand-in player keeps each sentence and when it was given; a pw-play found on
 # PATH by the app would be the real speakers, so that one only says it was called
@@ -167,6 +169,18 @@ for kind, key in (("source-outputs", "source"), ("sink-inputs", "sink")):
 for e in echoes():
     print("echo", *e)
 EOF
+# from the private server: every stream linked out of the microphone, and any echo canceller
+cat > "$T/idle.py" <<'EOF'
+import json, subprocess, sys
+d = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True).stdout or "[]")
+nodes = {o["id"]: o["info"]["props"] for o in d if o["type"] == "PipeWire:Interface:Node"}
+mic = [i for i, p in nodes.items() if p.get("node.name") == sys.argv[1]]
+links = [o["info"] for o in d if o["type"] == "PipeWire:Interface:Link"]
+held = sorted({nodes.get(l["input-node-id"], {}).get("node.name", "?") for l in links if l["output-node-id"] in mic})
+echoes = sorted(p.get("node.name") for p in nodes.values() if str(p.get("node.name", "")).startswith("horse_echo_"))
+print("capturing the microphone:", " ".join(held) or "nothing")
+print("echo canceller nodes:", " ".join(echoes) or "none")
+EOF
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
 export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk"
 unset WAYLAND_DISPLAY DISPLAY
@@ -248,7 +262,11 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
       "$PW_PLAY" --target ${V}_person -P "{ node.dont-fallback = true }" "$T/q3.wav"
       date +%s.%N > "$T/spoke.3"
     fi
-    grep -q "selftest: Failed Nothing was heard" "$T/horse.log" && [ ! -e "$T/quiet" ] && date +%s.%N > "$T/quiet"
+    if grep -q "selftest: Failed Nothing was heard" "$T/horse.log" && [ ! -e "$T/quiet" ]; then
+      date +%s.%N > "$T/quiet"
+      # the conversation is over and the app still runs: what still holds the microphone
+      sleep 0.3; XDG_RUNTIME_DIR=$PIPEWIRE_RUNTIME_DIR python3 -I "$T/idle.py" "${V}_mic" > "$T/idle"
+    fi
     if [ "$n" -gt "$played" ] && [ "$played" -lt "$Q" ]; then
       played=$((played + 1)); sleep 0.5
       "$PW_PLAY" --target $V -P "{ node.dont-fallback = true }" "$T/q$played.wav" &
@@ -279,6 +297,8 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   done || exit 1
   # after the last answer it listened again by itself, and nothing said ended it
   [ -e "$T/listening.last" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
+  sed "s/^/idle: /" "$T/idle"
+  grep -qx "capturing the microphone: nothing" "$T/idle" && grep -qx "echo canceller nodes: none" "$T/idle" || { echo "FAIL: the microphone is still in use after the conversation"; exit 1; }
   echo "hands-free: listened again after the last answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.last")}") s"
 
   # the engine can take over 10 s to stop while other apps hold the card

@@ -74,11 +74,22 @@ pub struct Ears {
     /// Silero's memory between chunks, and the end of the chunk before.
     state: Vec<f32>,
     context: Vec<f32>,
+    /// A model could not run: the turn goes back to the quiet rule, and these are dropped.
+    failed: bool,
 }
 
 impl Ears {
     pub fn load(dir: &Path) -> Result<Ears, String> {
         let (vad, turn) = paths(dir);
+        // only what was fetched and checked is ever loaded
+        for (p, f) in [&vad, &turn].into_iter().zip(&entry().files) {
+            use sha2::{Digest, Sha256};
+            let bytes =
+                std::fs::read(p).map_err(|e| format!("Could not read {}: {e}", p.display()))?;
+            if bytes.len() as u64 != f.size || format!("{:x}", Sha256::digest(&bytes)) != f.sha256 {
+                return Err(format!("{} is not the one fetched.", p.display()));
+            }
+        }
         let env = ort::init()
             .build()
             .map_err(|e| format!("Could not start ONNX Runtime: {e}"))?;
@@ -96,6 +107,7 @@ impl Ears {
             turn: open(&turn)?,
             state: vec![0.0; 2 * 128],
             context: vec![0.0; 64],
+            failed: false,
         })
     }
 }
@@ -105,6 +117,9 @@ impl Ears {
 pub fn shared(dir: &Path) -> std::sync::MutexGuard<'static, Option<Ears>> {
     static EARS: Mutex<Option<Ears>> = Mutex::new(None);
     let mut ears = EARS.lock().unwrap_or_else(|e| e.into_inner());
+    if ears.as_ref().is_some_and(|e| e.failed) {
+        *ears = None;
+    }
     if ears.is_none() {
         let (vad, turn) = paths(dir);
         if vad.is_file() && turn.is_file() {
@@ -135,7 +150,14 @@ impl Judge for Ears {
             self.state = state;
             Ok(p)
         };
-        run().unwrap_or(0.0)
+        run().unwrap_or_else(|_| {
+            self.failed = true;
+            0.0
+        })
+    }
+
+    fn failed(&self) -> bool {
+        self.failed
     }
 
     fn finished(&mut self, audio: &[f32]) -> f32 {
@@ -146,8 +168,10 @@ impl Judge for Ears {
             ])?;
             Ok(out["logits"].try_extract_tensor::<f32>()?.1[0])
         };
-        // a model that fails says "not finished": the long pause still ends the turn
-        run().unwrap_or(0.0)
+        run().unwrap_or_else(|_| {
+            self.failed = true;
+            0.0
+        })
     }
 }
 
@@ -270,6 +294,18 @@ fn tables() -> &'static Tables {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_model_file_that_is_not_the_one_fetched_is_never_loaded() {
+        let d = tempfile::tempdir().unwrap();
+        let (vad, turn) = paths(d.path());
+        for p in [&vad, &turn] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"something else").unwrap();
+        }
+        let why = Ears::load(d.path()).err().unwrap();
+        assert!(why.contains("not the one fetched"), "{why}");
+    }
+
     use super::*;
 
     #[test]

@@ -33,6 +33,10 @@ pub trait Judge {
     fn speech(&mut self, chunk: &[f32]) -> f32;
     /// How sure it is that the speaker has finished, from at most the last 8 s.
     fn finished(&mut self, audio: &[f32]) -> f32;
+    /// The models could not run: what they said since means nothing.
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 /// Samples per chunk the speech model reads: 32 ms.
@@ -168,7 +172,7 @@ impl<'a> Turn<'a> {
 
     fn judged(&mut self, samples: &[i16]) -> Heard {
         let mut heard = Heard::Listening;
-        for &s in samples {
+        for (i, &s) in samples.iter().enumerate() {
             self.frame(s);
             self.audio.push(s as f32 / 32768.0);
             self.heard += 1;
@@ -180,6 +184,14 @@ impl<'a> Turn<'a> {
             self.chunks += 1;
             let judge = self.judge.as_mut().expect("judged");
             let p = judge.speech(&self.audio[self.audio.len() - CHUNK..]);
+            if judge.failed() {
+                // back to the quiet rule for the rest of the turn
+                self.judge = None;
+                return match self.hear(&samples[i + 1..]) {
+                    Heard::Listening => heard,
+                    h => h,
+                };
+            }
             if self.voice {
                 // while the app speaks only the person cutting in counts, not a pause or the quiet,
                 // and only loud: the start of an answer can leak through the echo canceller as speech
@@ -187,6 +199,11 @@ impl<'a> Turn<'a> {
                 let loud = chunk.iter().any(|x| x.abs() >= CUT_IN_LOUD);
                 self.over = if p >= 0.5 && loud { self.over + 1 } else { 0 };
                 if self.over < CUT_IN {
+                    // nothing before what a cut-in keeps is ever read
+                    let keep = CUT_IN * CHUNK + BEFORE_CUT;
+                    if self.audio.len() > keep {
+                        self.audio.drain(..self.audio.len() - keep);
+                    }
                     continue;
                 }
                 (self.voice, self.cut) = (false, true);
@@ -322,6 +339,8 @@ pub fn wait_turn(
     };
     let mut tail = Tail::default();
     let mut began = std::time::Instant::now();
+    // the person's own turn is timed from when the voice ended; this from when the microphone opened
+    let opened = std::time::Instant::now();
     loop {
         if let Some(keep) = ended() {
             return Ok(keep.then(|| turn.start()));
@@ -329,6 +348,9 @@ pub fn wait_turn(
         let on = voice(false);
         if on {
             began = std::time::Instant::now();
+            if opened.elapsed() > longest {
+                return Err("Nothing was heard.".into());
+            }
         }
         if began.elapsed() > longest {
             return Ok(Some(turn.start()));
@@ -550,6 +572,60 @@ mod tests {
     struct Fake {
         finished: f32,
         asked: usize,
+    }
+
+    /// Models that cannot run: they say nothing is speech.
+    struct Broken;
+
+    impl Judge for Broken {
+        fn reset(&mut self) {}
+        fn speech(&mut self, _: &[f32]) -> f32 {
+            0.0
+        }
+        fn finished(&mut self, _: &[f32]) -> f32 {
+            0.0
+        }
+        fn failed(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn models_that_cannot_run_leave_the_turn_to_the_quiet_rule() {
+        let s = [tone(0.5, 0.0005), tone(1.5, 0.2), tone(3.0, 0.0005)].concat();
+        let mut broken = Broken;
+        let mut t = Turn::with(&mut broken);
+        let first = s
+            .chunks(RATE / 10)
+            .enumerate()
+            .find_map(|(i, c)| match t.hear(c) {
+                Heard::Listening => None,
+                h => Some((h, (i + 1) as f32 / 10.0)),
+            });
+        let (h, at) = first.unwrap();
+        assert_eq!(h, Heard::Over, "not \"Nothing was heard\"");
+        assert!(
+            (3.0..=3.5).contains(&at),
+            "1.2 s of quiet after the speech, at {at} s"
+        );
+    }
+
+    #[test]
+    fn under_the_voice_only_what_a_cut_in_keeps_is_held() {
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let mut t = Turn::with(&mut j);
+        t.voice(true);
+        for c in tone(30.0, 0.0005).chunks(1600) {
+            assert_eq!(t.hear(c), Heard::Listening);
+        }
+        assert!(
+            t.audio.len() <= BEFORE_CUT + (CUT_IN + 1) * CHUNK,
+            "{} samples held",
+            t.audio.len()
+        );
     }
 
     impl Judge for Fake {
@@ -972,6 +1048,40 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+    }
+
+    #[test]
+    fn a_voice_that_never_ends_still_closes_the_microphone_at_the_longest() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        std::fs::write(dir.join("quiet.wav"), wav(&tone(1.0, 0.0005))).unwrap();
+        let recorder = script(
+            dir,
+            "pw-record",
+            &format!(
+                "for a; do out=$a; done; cat '{}' > \"$out\"; exec sleep 30",
+                dir.join("quiet.wav").display()
+            ),
+        );
+        let mic = crate::listen::Mic::start(&recorder, None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let keep = wait_turn(
+                &mic,
+                &mut || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    None
+                },
+                &mut |_| {},
+                std::time::Duration::from_secs(1),
+                None,
+                // the voice is said for ever: a model that never answers, say
+                &mut |_| true,
+            );
+            let _ = tx.send(keep);
+        });
+        let keep = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(keep, Ok(Err("Nothing was heard.".to_string())));
     }
 
     #[test]

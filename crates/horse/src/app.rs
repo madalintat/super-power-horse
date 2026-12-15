@@ -54,7 +54,7 @@ pub(crate) struct Shared {
     /// The stop flag of the words being said out loud.
     pub(crate) speaking: Mutex<Option<Arc<AtomicBool>>>,
     /// The echo canceller, loaded while a spoken conversation lasts.
-    pub(crate) echo: Mutex<Option<horse_core::echo::Echo>>,
+    pub(crate) echo: Mutex<horse_core::echo::Conversation>,
     /// The last spoken question as sound, for the model that hears and answers aloud.
     pub(crate) heard: Mutex<Option<Vec<i16>>>,
     /// That model's side of the spoken conversation.
@@ -424,7 +424,7 @@ pub(crate) fn quit(app: &AppHandle) {
     while shared.listening.lock().unwrap().is_some() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    drop(shared.echo.lock().unwrap().take());
+    shared.echo.lock().unwrap().settle(false, false);
     if let (Some(tx), Some(rx)) = (
         shared.engine.lock().unwrap().take(),
         shared.done.lock().unwrap().take(),
@@ -481,7 +481,7 @@ fn run_with(open: bool, sheets: bool) {
             listening: Mutex::new(None),
             recorder: Mutex::new(None),
             speaking: Mutex::new(None),
-            echo: Mutex::new(None),
+            echo: Mutex::new(Default::default()),
             heard: Mutex::new(None),
             realtime: Mutex::new(None),
             conversation: Mutex::new(None),

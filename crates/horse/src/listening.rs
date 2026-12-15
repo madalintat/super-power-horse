@@ -261,9 +261,11 @@ pub fn record(
             keep_words(&app, "From the microphone", &words, started);
         }
         let s = app.state::<Shared>();
-        // no question: the spoken conversation is over, and so is the echo cancelling
+        // no question: the spoken conversation is over, and so is the echo cancelling,
+        // once the answer being said (if one is) is done
         if !words.as_ref().is_ok_and(|w| !w.trim().is_empty()) {
-            drop(s.echo.lock().unwrap().take());
+            let said = s.speaking.lock().unwrap().is_some();
+            s.echo.lock().unwrap().settle(false, said);
             drop(s.realtime.lock().unwrap().take());
             drop(s.heard.lock().unwrap().take());
         }
@@ -281,15 +283,17 @@ pub fn record(
 /// The microphone with the app's voice taken out, the canceller loaded the first
 /// time a spoken conversation needs it; None where PipeWire cannot cancel echo.
 fn cancel_echo(s: &Shared, mic: Option<&str>) -> Option<String> {
-    let mut echo = s.echo.lock().unwrap();
-    if echo.is_none() {
-        let speaker = std::env::var("HORSE_SPEAKER").ok();
-        match horse_core::echo::Echo::load(mic, speaker.as_deref()) {
-            Ok(e) => *echo = Some(e),
-            Err(e) => eprintln!("No echo cancelling, so no cutting in unless on headphones: {e}"),
-        }
-    }
-    echo.as_ref().map(|e| e.source.clone())
+    let speaker = std::env::var("HORSE_SPEAKER").ok();
+    let source = horse_core::echo::devices(mic, speaker.as_deref()).and_then(|(m, sp)| {
+        s.echo
+            .lock()
+            .unwrap()
+            .on(&m, &sp, || horse_core::echo::Echo::load(&m, &sp))
+            .map(|e| e.source.clone())
+    });
+    source
+        .map_err(|e| eprintln!("No echo cancelling, so no cutting in unless on headphones: {e}"))
+        .ok()
 }
 
 /// The models that hear when a turn is over, fetched the first time Talk needs

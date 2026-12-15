@@ -18,8 +18,7 @@ getrandom = "0.3"
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # ONNX Runtime linked in at build time, for the two small models that hear when a turn is over
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
+tempfile = "3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-[dev-dependencies]
-tempfile = "3"

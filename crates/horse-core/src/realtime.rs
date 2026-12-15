@@ -31,7 +31,7 @@ pub struct Realtime {
 impl Realtime {
     /// Opens a conversation with `model` on the engine at `port`; the engine
     /// loads the model first if it has to, which can take a while.
-    pub fn open(port: u16, key: &str, model: &str) -> Result<Realtime, String> {
+    pub fn open(port: u16, key: &str, model: &str, stop: &AtomicBool) -> Result<Realtime, String> {
         let stream = TcpStream::connect(("127.0.0.1", port))
             .map_err(|e| format!("The engine did not answer: {e}"))?;
         let model: String = model
@@ -52,7 +52,7 @@ impl Realtime {
         let (ws, _) = tungstenite::client(req, stream)
             .map_err(|e| format!("The model that hears and answers aloud did not answer: {e}"))?;
         let mut rt = Realtime { ws, rate: 24000 };
-        let created = rt.until("session.created", Duration::from_secs(300))?;
+        let created = rt.until("session.created", Duration::from_secs(300), stop)?;
         if let Some(r) = created["session"]["audio"]["output"]["format"]["rate"].as_u64() {
             rt.rate = r as u32;
         }
@@ -64,7 +64,7 @@ impl Realtime {
                 "audio": {"input": {"format": {"type": "audio/pcm", "rate": RATE_IN}}},
             },
         }))?;
-        rt.until("session.updated", Duration::from_secs(30))?;
+        rt.until("session.updated", Duration::from_secs(30), stop)?;
         Ok(rt)
     }
 
@@ -93,9 +93,17 @@ impl Realtime {
     }
 
     /// Waits for an event of `kind`; an error event fails.
-    fn until(&mut self, kind: &str, wait: Duration) -> Result<serde_json::Value, String> {
+    fn until(
+        &mut self,
+        kind: &str,
+        wait: Duration,
+        stop: &AtomicBool,
+    ) -> Result<serde_json::Value, String> {
         let began = Instant::now();
         while began.elapsed() < wait {
+            if stop.load(Ordering::SeqCst) {
+                return Err("Stopped.".into());
+            }
             let Some(ev) = self.next(Duration::from_millis(200))? else {
                 continue;
             };
@@ -138,7 +146,10 @@ impl Realtime {
             };
             heard = Instant::now();
             match ev["type"].as_str().unwrap_or("") {
-                "response.output_text.delta" | "response.output_audio_transcript.delta" => {
+                // after Stop, what is still on its way was never said: not on the sheet either
+                "response.output_text.delta" | "response.output_audio_transcript.delta"
+                    if !cancelled =>
+                {
                     if let Some(d) = ev["delta"].as_str().filter(|d| !d.is_empty()) {
                         on(Said::Words(d.to_string()));
                     }
@@ -238,6 +249,11 @@ mod tests {
                                     .unwrap()
                                     .to_string(),
                             );
+                            // words already on their way when the cancel came
+                            send(
+                                &mut ws,
+                                serde_json::json!({"type": "response.output_text.delta", "delta": "late"}),
+                            );
                         }
                         send(
                             &mut ws,
@@ -254,7 +270,7 @@ mod tests {
     #[test]
     fn a_spoken_turn_goes_as_sound_and_the_answer_comes_as_words_and_sound() {
         let (port, seen) = fake_engine(None);
-        let mut rt = Realtime::open(port, "k", "lfm3-omni 2b").unwrap();
+        let mut rt = Realtime::open(port, "k", "lfm3-omni 2b", &AtomicBool::new(false)).unwrap();
         assert_eq!(rt.rate, 24000);
         let mut got = vec![];
         rt.answer(
@@ -282,14 +298,40 @@ mod tests {
     }
 
     #[test]
+    fn stop_while_the_model_is_still_loading_gives_up_at_once() {
+        // an engine still loading the model: it takes the connection and says nothing
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let _ws = tungstenite::accept(s).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        let r = Realtime::open(port, "k", "omni", &stop);
+        assert_eq!(r.err().as_deref(), Some("Stopped."));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn stop_cancels_the_answer_and_no_more_sound_is_given() {
         let (port, seen) = fake_engine(Some(2));
-        let mut rt = Realtime::open(port, "k", "omni").unwrap();
+        let mut rt = Realtime::open(port, "k", "omni", &AtomicBool::new(false)).unwrap();
         let stop = AtomicBool::new(false);
         let mut sounds = 0;
+        let mut words = vec![];
         rt.answer(
             &[1, 2, 3],
             &mut |s| {
+                if let Said::Words(w) = &s {
+                    words.push(w.clone());
+                }
                 if matches!(s, Said::Sound(_)) {
                     sounds += 1;
                     stop.store(true, Ordering::SeqCst);
@@ -299,6 +341,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sounds, 1);
+        assert!(
+            !words.contains(&"late".to_string()),
+            "nothing said after Stop goes on the sheet: {words:?}"
+        );
         assert!(seen.try_iter().any(|s| s == "response.cancel"));
     }
 }

@@ -222,7 +222,7 @@ function send(q, spoken = false) {
       me.speaking = true;
       busy('speak', true);
       setTalk('speaking');
-      if (me.done) foot('Speaking', me.model);
+      if (me.done) speakingFoot(me.model);
       if (selftest === 'talking') invoke('selftest_step', { step: 'speaking' });
       // a spoken conversation listens while the answer is said, so the person can cut in
       if (handsFree) listenAgain(true);
@@ -268,7 +268,8 @@ function finish(me, error) {
     foot('Stopped', error);
     if (selftest === 'talking') invoke('selftest_step', { step: `Failed ${error}` }).then(() => invoke('selftest_step', { step: 'quit' }));
   } else {
-    foot(me.stopped ? 'Stopped' : me === voiceTurn && me.speaking ? 'Speaking' : 'Done', me.model || '');
+    if (!me.stopped && me === voiceTurn && me.speaking) speakingFoot(me.model || '');
+    else foot(me.stopped ? 'Stopped' : 'Done', me.model || '');
     const seed = (me.words.length * 7919 + Date.now()) % 100000;
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
@@ -421,6 +422,10 @@ function setTalk(s) {
   micBtn.setAttribute('aria-pressed', String(s === 'listening'));
   liveNow();
 }
+// while the answer is said: how to cut in, once the microphone listens under it
+function speakingFoot(model) {
+  foot('Speaking', hearing?.overVoice && hearing.recording ? 'Talk over it to cut in' : model);
+}
 function talkPress() {
   // pressed while the answer is said: it stops, and the turn listening under it is the next
   if (hearing?.overVoice) {
@@ -503,6 +508,8 @@ function listenTurn(again, overVoice = false) {
     send(text, true);
   };
   me.finish = keep => {
+    // what was heard under the voice is the room and the voice: ending it cuts in instead
+    if (keep && me.overVoice) return talkPress();
     if (keep) {
       if (!me.recording) return;
       still();
@@ -530,6 +537,8 @@ function listenTurn(again, overVoice = false) {
     if (p.kind === 'Recording') {
       if (me.cancelled) return;
       me.recording = true;
+      // the microphone opens under the voice only where the person can be told from it
+      if (me.overVoice) return speakingFoot(current?.model || '');
       return clock();
     }
     if (p.kind === 'CutIn') {

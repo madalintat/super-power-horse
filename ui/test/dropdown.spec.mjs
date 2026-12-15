@@ -993,6 +993,17 @@ test('pressing the microphone while it speaks stops the voice and listens', asyn
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
 });
 
+test('Enter while it speaks stops the voice and listens, never asking what was heard under it', async () => {
+  const page = await spoken();
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  const before = (await calls(page, 'finish_record')).length;
+  await page.press('#q', 'Enter');
+  assert.equal((await calls(page, 'finish_record')).length, before, 'the room and the voice heard under it are not the question');
+  assert.ok((await calls(page, 'stop')).length >= 1, 'the voice was stopped');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  assert.equal(await records(page), 2);
+});
+
 test('in Draw, the words said are the picture: it draws, with no voice and no listening after', async () => {
   const page = await talking(READY, 'Draw');
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
@@ -1035,6 +1046,18 @@ test('speaking over the answer cuts in: the voice is cut and the turn under it c
   await heard(page, 'And Italy?');
   await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
   assert.equal(await records(page), 2);
+});
+
+test('while it speaks and listens under the voice, the footer says you can talk over it', async () => {
+  const page = await spoken();
+  assert.equal(await page.locator('.foot .state').innerText(), 'Speaking');
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  assert.equal(await page.locator('.foot .state').innerText(), 'Speaking');
+  assert.equal(await page.locator('.foot .detail').innerText(), 'Talk over it to cut in');
+  // a voice it cannot hear past (no echo cancelling, no headphones) never says so
+  await page.close();
+  const quiet = await spoken();
+  assert.notEqual(await quiet.locator('.foot .detail').innerText(), 'Talk over it to cut in');
 });
 
 test('when nothing is heard again, the microphone goes off and stays off', async () => {

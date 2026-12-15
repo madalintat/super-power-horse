@@ -79,7 +79,7 @@ fn say_with(
         let _ = tx.send(piece);
     }
     drop(tx);
-    voice(app, on, stop, rx, with, kept);
+    voice(app, on, stop, rx, with, kept, false);
     Ok(())
 }
 
@@ -115,7 +115,7 @@ impl Speaker {
             old.store(true, Ordering::SeqCst);
         }
         let (tx, rx) = mpsc::channel();
-        voice(app, on, stop, rx, None, None);
+        voice(app, on, stop, rx, None, None, true);
         Speaker {
             spoken: talk::Spoken::default(),
             tx: Some(tx),
@@ -144,7 +144,8 @@ impl Speaker {
 }
 
 /// Says the sentences from `pieces` on a thread of its own, with the chosen voice
-/// unless `with` names one; `kept` makes a Speak sheet when all was said.
+/// unless `with` names one; `kept` makes a Speak sheet when all was said. Only
+/// the `answer` of a spoken conversation goes through its echo canceller.
 fn voice(
     app: tauri::AppHandle,
     on: tauri::ipc::Channel<Said>,
@@ -152,6 +153,7 @@ fn voice(
     pieces: mpsc::Receiver<String>,
     with: Option<speak::Voice>,
     kept: Option<String>,
+    answer: bool,
 ) {
     use tauri::Manager;
     app.state::<Shared>().busy.fetch_add(1, Ordering::SeqCst);
@@ -184,13 +186,16 @@ fn voice(
             let tts = server.with_file_name("llama-tts");
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
             // through the echo canceller while a spoken conversation lasts, so a cut-in is the person's
-            let target = app
-                .state::<Shared>()
-                .echo
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|e| e.sink.clone());
+            let target = answer
+                .then(|| {
+                    app.state::<Shared>()
+                        .echo
+                        .lock()
+                        .unwrap()
+                        .get()
+                        .map(|e| e.sink.clone())
+                })
+                .flatten();
             speak::speak_from(
                 &tts,
                 &voice,
@@ -209,13 +214,7 @@ fn voice(
             crate::sheets::keep(&sheet, &[]);
         }
         let s = app.state::<Shared>();
-        {
-            // a newer voice may have taken the place already; it keeps it
-            let mut slot = s.speaking.lock().unwrap();
-            if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &stop)) {
-                *slot = None;
-            }
-        }
+        voice_ended(&s, &stop);
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match said {
             Ok(()) => Said::Done,
@@ -257,7 +256,7 @@ pub fn realtime(
             .map_or_else(
                 || {
                     let (port, key) = s.shelf.engine();
-                    Realtime::open(port, &key, &model)
+                    Realtime::open(port, &key, &model, &flag)
                 },
                 Ok,
             )
@@ -298,7 +297,7 @@ pub fn realtime(
         let stop = playing;
         let _ = on.send(Said::Speaking);
         let s = app.state::<Shared>();
-        let target = s.echo.lock().unwrap().as_ref().map(|e| e.sink.clone());
+        let target = s.echo.lock().unwrap().get().map(|e| e.sink.clone());
         let said = speak::play(
             sounds_rx,
             &speak::player(),
@@ -308,12 +307,7 @@ pub fn realtime(
                 let _ = on.send(Said::Level { level });
             },
         );
-        {
-            let mut slot = s.speaking.lock().unwrap();
-            if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &stop)) {
-                *slot = None;
-            }
-        }
+        voice_ended(&s, &stop);
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match said {
             Ok(()) => Said::Done,
@@ -321,6 +315,20 @@ pub fn realtime(
         });
     });
     horse_core::ask::Asking::new(stop)
+}
+
+/// A voice ended. A newer one may have taken its place already; it keeps it. With
+/// no talk turn listening and no answer being said, the spoken conversation is over.
+fn voice_ended(s: &Shared, stop: &Arc<AtomicBool>) {
+    let said = {
+        let mut slot = s.speaking.lock().unwrap();
+        if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, stop)) {
+            *slot = None;
+        }
+        slot.is_some()
+    };
+    let listening = s.listening.lock().unwrap().is_some();
+    s.echo.lock().unwrap().settle(listening, said);
 }
 
 #[tauri::command]
