@@ -110,17 +110,10 @@ svg.work path { stroke: var(--color-pen); }
 .shelf { display: none; flex-direction: column; min-height: 0; flex: 0 1 auto; }
 .card[data-view="models"] .shelf { display: flex; }
 .card[data-view="models"] .sheet, .card[data-view="models"] .ask { display: none; }
-.shelf-head { display: flex; align-items: baseline; gap: var(--s3); padding: var(--s5) var(--s4) var(--s2); }
-.shelf-head #more { margin-left: auto; }
+.shelf-head { display: flex; align-items: baseline; gap: var(--s3); padding: var(--s4) var(--s4) var(--s2); }
 .back::before { content: "\2039\00a0"; }
 .card[data-view="models"] #models { display: none; }
 .shelf-title { margin: 0; font-size: 18px; font-weight: 600; text-wrap: balance; }
-.find { display: none; padding: 0 var(--s4) var(--s2); }
-.card[data-shelf="more"] .find { display: block; }
-#find { width: 100%; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s2) var(--s3); outline: none; }
-#find:focus-visible { border-color: var(--color-ink); }
-#find::placeholder { color: var(--color-ink-3); }
-.rows { list-style: none; margin: 0; padding: 0 0 var(--s2); overflow-y: auto; min-height: 0; }
 .row { position: relative; padding: var(--s3) var(--s4); border-top: 1px solid var(--color-rule); }
 .row .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); width: 100%; font: inherit; color: inherit; background: var(--color-clear); border: 0; padding: 0; text-align: left; }
 button.top { cursor: pointer; }
@@ -130,9 +123,6 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .row .live { flex: none; font-size: 13px; color: var(--color-ink-2); }
 .row[data-state="Loading"] .live, .row[data-state="Progress"] .live { color: var(--color-pen); }
 .row .meta { margin: var(--s1) 0 0; font-size: 13px; color: var(--color-ink-3); }
-.roles { display: flex; gap: var(--s1); margin: 0; }
-.roles:not(:empty) { margin-top: var(--s2); }
-.role { font-size: 12px; line-height: 1; color: var(--color-paper); background: var(--color-ink); border-radius: 4px; padding: var(--s1) var(--s2); }
 .bar { position: absolute; left: var(--s4); right: var(--s4); bottom: -1px; height: 2px; display: none; }
 .bar::after { content: ""; display: block; height: 100%; background: var(--color-pen); transform: scaleX(var(--done, 0)); transform-origin: left; transition: transform .3s ease-out; }
 .row[data-state="Loading"] .bar, .row[data-state="Progress"] .bar { display: block; }
@@ -144,28 +134,6 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .act:focus-visible, .plain:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
 .act:disabled { color: var(--color-ink-3); cursor: default; }
 .note { padding: var(--s4); color: var(--color-ink-3); font-size: 14px; }
-/* roles: which model does each job */
-.tasks-item { padding: 0 0 var(--s2); }
-.tasks-title { margin: 0; padding: var(--s2) var(--s4) var(--s1); font-size: 13px; font-weight: 600; color: var(--color-ink-2); }
-.tasks, .options { list-style: none; margin: 0; padding: 0; }
-.task { padding: var(--s2) var(--s4); border-top: 1px solid var(--color-rule); }
-.task .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
-.task .name { font-weight: 500; overflow-wrap: anywhere; }
-.task .meta { margin: 2px 0 0; font-size: 13px; color: var(--color-ink-3); overflow-wrap: anywhere; }
-.task .now { color: var(--color-ink-2); }
-.options { margin-top: var(--s2); display: flex; flex-direction: column; gap: 2px; }
-.option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; font: inherit; font-size: 14px; color: var(--color-ink); text-align: left; background: var(--color-clear); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); cursor: pointer; }
-.option .meta { margin: 0; }
-.option:hover { background: var(--color-desk); }
-.option:active { transform: translateY(1px); }
-.option:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
-.option[aria-pressed="true"] { border-color: var(--color-ink); }
-.option-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); padding: var(--s1) var(--s2); font-size: 14px; }
-.speaker-line { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s3); font-size: 13px; }
-.speaker { flex: 1; min-width: 0; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); }
-.speaker:hover { border-color: var(--color-rule); }
-.speaker:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
-.tried-title { margin-top: var(--s3); }
 .card[data-state="asking"] #models { display: none; }
 .card:is([data-state="asking"], [data-state="drawing"], [data-view="models"]) #sheets { display: none; }
 #fresh { display: none; }
@@ -211,15 +179,73 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .first[data-getting="yes"] .bar { display: block; }
 .licences { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.45; color: var(--color-ink-3); }
 .licences li + li { margin-top: var(--s1); }
-/* running now and missing: what the machine is doing, with its one button */
-.run .bar { display: block; }
-.run:is([data-state="Loading"], [data-state="Waking"], [data-state="Downloading"], [data-state="Drawing"], [data-state="Starting"], [data-state="Unloading"]) .live { color: var(--color-pen); }
-.run:is([data-state="Failed"], [data-state="Stalled"]) .live { color: var(--color-ink); font-weight: 500; }
-.run.quiet { font-size: 14px; color: var(--color-ink-3); }
-.run .acts, .gap .acts { margin-top: var(--s2); }
-.tasks-title[hidden], .tasks[hidden] { display: none; }
 /* the footer's buttons sit close, so what the machine is doing has the room */
 .foot .plain { padding: var(--s1) var(--s2); }
 .foot svg.horse { margin-right: var(--s1); }
 /* what the machine says is read, not glanced at: ink-2 holds 6.9:1 on paper (ink-3 is 3.8:1) */
-:is(.run, .gap) .meta { color: var(--color-ink-2); }
+/* Models: what fills the memory now, then the board, one line per job */
+.shelf-head #full { margin-left: auto; }
+.now-strip { display: flex; flex-direction: column; gap: var(--s2); padding: 0 var(--s4) var(--s3); }
+.mem-strip[hidden] { display: none; }
+.mem-label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s2); font-size: 12px; color: var(--color-ink-2); }
+.mem-n { font-feature-settings: "tnum" 1; }
+.track { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; background: var(--color-desk); box-shadow: inset 0 0 0 1px var(--color-rule); }
+.track .seg { background: var(--color-ink); }
+.track .other { background: var(--color-ink-3); }
+.running { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1); }
+.run { position: relative; display: inline-flex; align-items: center; gap: var(--s2); min-height: 26px; padding: 0 2px 0 var(--s2); font-size: 12px; border: 1px solid var(--color-rule); border-radius: var(--r-ctl); }
+.run .name { font-weight: 500; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run .live { color: var(--color-ink-2); font-feature-settings: "tnum" 1; }
+.run:is([data-state="Loading"], [data-state="Waking"], [data-state="Downloading"], [data-state="Drawing"], [data-state="Starting"], [data-state="Unloading"]) .live { color: var(--color-pen); }
+.run:is([data-state="Failed"], [data-state="Stalled"], [data-state="Stopped"]) { flex-wrap: wrap; width: 100%; padding: var(--s1) 2px var(--s1) var(--s2); }
+.run .meta { flex-basis: 100%; order: 3; color: var(--color-ink-2); overflow-wrap: anywhere; }
+.run .act { padding: 1px var(--s2); font-size: 12px; border-color: var(--color-clear); }
+.run .bar { display: block; left: var(--s2); right: var(--s2); }
+.run.quiet { min-height: 0; padding: 0; border: 0; font-size: 13px; color: var(--color-ink-3); }
+.board-scroll { flex: 0 1 auto; min-height: 0; overflow-y: auto; border-top: 1px solid var(--color-rule); }
+.board { list-style: none; margin: 0; padding: 2px 0; }
+.job .job-line {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); width: 100%; padding: var(--s1) var(--s4);
+  font: inherit; color: inherit; text-align: left; background: var(--color-clear); border: 0; line-height: 1.2;
+}
+button.job-line { cursor: pointer; }
+button.job-line:hover { background: var(--color-desk); }
+button.job-line:active { transform: translateY(1px); }
+button.job-line:focus-visible { outline: 2px solid var(--color-pen); outline-offset: -2px; border-radius: var(--r-ctl); }
+button.job-line[aria-expanded="true"] { background: var(--color-desk); }
+.job-name { font-size: 14px; font-weight: 500; }
+.job .model { max-width: 180px; justify-self: end; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .state { display: flex; align-items: center; gap: var(--s2); margin-top: 2px; font-size: 12px; color: var(--color-ink-2); }
+.job .size { justify-self: end; margin-top: 2px; font-size: 12px; color: var(--color-ink-3); font-feature-settings: "tnum" 1; }
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-ink-3); }
+.job[data-state="in-memory"] .dot { background: var(--color-ink); box-shadow: none; }
+.job[data-state="asleep"] .dot { box-shadow: inset 0 0 0 1.5px var(--color-ink); }
+.job:is([data-state="loading"], [data-using]) .dot { background: var(--color-pen); box-shadow: none; }
+.job:is([data-state="loading"], [data-using]) .state { color: var(--color-pen); }
+.job:is([data-state="none"], [data-state="missing"]) .dot { display: none; }
+.job:is([data-state="missing"], [data-state="failed"]) .state { color: var(--color-ink); font-weight: 500; }
+.job[data-state="none"] .model, .job[data-role="talk-spoken"] .model { color: var(--color-ink-3); }
+.job[data-using] .job-line { background: var(--color-desk); box-shadow: inset 3px 0 0 var(--color-pen); }
+.gap { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s4) var(--s2); font-size: 12px; color: var(--color-ink-2); }
+.gap-text { flex: 1; overflow-wrap: anywhere; }
+.gap .act { padding: 1px var(--s2); font-size: 12px; }
+/* the chooser: only the models that can do the job */
+.options, .tried { list-style: none; margin: 0; padding: var(--s1) var(--s3) var(--s2); display: flex; flex-direction: column; gap: 2px; }
+.option {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); width: 100%; font: inherit; font-size: 13px; line-height: 1.35;
+  color: var(--color-ink); text-align: left; background: var(--color-clear); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); cursor: pointer;
+}
+.option .name { font-weight: 500; overflow-wrap: anywhere; }
+.option .size { color: var(--color-ink-2); font-feature-settings: "tnum" 1; }
+.option .meta { grid-column: 1 / -1; font-size: 12px; color: var(--color-ink-2); }
+.option:hover { background: var(--color-desk); }
+.option:active { transform: translateY(1px); }
+.option:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
+.option[aria-pressed="true"] { border-color: var(--color-ink); }
+.options > .meta { padding: 0 var(--s2); font-size: 13px; color: var(--color-ink-2); }
+.option-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); padding: var(--s1) var(--s2); font-size: 13px; }
+.speaker-line { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s4) var(--s2) calc(var(--s3) + var(--s2)); font-size: 13px; }
+.speaker { flex: 1; min-width: 0; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); }
+.speaker:hover { border-color: var(--color-rule); }
+.speaker:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
+.tried-title { margin: 0; padding: 0 var(--s4) 0 calc(var(--s3) + var(--s2)); font-size: 12px; color: var(--color-ink-2); }

@@ -233,123 +233,254 @@ test('markdown in an answer is formatted, and stays text', async () => {
   await page.screenshot({ path: `${SHOTS}/dropdown-markdown.png` });
 });
 
+/* Models: a board, one line per job, with what is in memory now on top */
 const GB = 2 ** 30;
-const SHELF = {
-  models: [
-    { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 16384 },
-    { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, roles: ['see', 'talk-careful'], state: { kind: 'Unloaded' }, inputs: ['image'], context: 16384 },
-    { id: 'lfm3-1.7b', size: 1.2 * GB, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768 },
-  ],
-  search: [
-    { repo: 'ggml-org/gemma-4-E2B-it-GGUF', downloads: 900, vision: true },
-    { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', downloads: 800, vision: true },
-  ],
-  plan: {
-    'ggml-org/Qwen4-35B-A3B-GGUF': { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', quant: 'Q4_K_M', files: [], size: 31.2 * GB, fit: 'TooBig' },
-    'ggml-org/gemma-4-E2B-it-GGUF': { repo: 'ggml-org/gemma-4-E2B-it-GGUF', quant: 'Q4_0', files: [], size: 3.2 * GB, fit: 'Slower' },
-  },
-};
-
-async function openShelf(extra = {}) {
-  const page = await open({ ...READY, replies: { ...SHELF, ...extra } });
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('button#models');
-  await page.waitForSelector('.card[data-view="models"] .row');
-  return page;
-}
-const row = (page, id) => page.locator(`.row[data-id="${id}"]`);
-
-test('the models view lists every model, what it is for, and what is on the card', async () => {
-  const page = await openShelf();
-  assert.equal(await page.locator('.rows > .row').count(), 3);
-  const talk = row(page, 'minicpm5-15b-a2.5b');
-  assert.equal(await talk.locator('.name').innerText(), 'minicpm5-15b-a2.5b');
-  assert.equal(await talk.locator('.role').allInnerTexts().then(t => t.join(',')), 'Ask');
-  assert.equal(await talk.locator('.live').innerText(), 'Loaded');
-  assert.match(await talk.locator('.meta').innerText(), /9\.1 GB/);
-  const careful = row(page, 'qwen3.6-35b-a3b-fast');
-  assert.equal(await careful.locator('.role').allInnerTexts().then(t => t.join(',')), 'Careful,Pictures');
-  assert.match(await careful.locator('.meta').innerText(), /reads pictures/);
-  assert.equal(await careful.locator('.live').innerText(), '');
-  await page.screenshot({ path: `${SHOTS}/dropdown-models.png` });
-});
-
 const MB = 2 ** 20;
+const choice = (id, size, fit, extra = {}) => ({ id, size, fit, folder: '', speakers: [], default_speaker: null, ...extra });
+const MINI = choice('minicpm5-15b-a2.5b', 9.1 * GB, 'Part on the graphics card, slower');
+const LFM = choice('lfm3-1.7b', 1.2 * GB, 'Fits on the graphics card, fast');
+const QWEN = choice('qwen3.6-35b-a3b-fast', 21.3 * GB, 'Part on the graphics card, slower');
 const ROLES = {
   roles: [
-    { role: 'talk', current: 'minicpm5-15b-a2.5b', speaker: null, choices: [
-      { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null },
-      { id: 'lfm3-1.7b', size: 1.2 * GB, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null }] },
-    { role: 'talk-spoken', current: null, speaker: null, choices: [
-      { id: 'minicpm5-15b-a2.5b', size: 9.1 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null },
-      { id: 'lfm3-1.7b', size: 1.2 * GB, fit: 'Fits on the graphics card, fast', folder: '', speakers: [], default_speaker: null }] },
-    { role: 'see', current: 'qwen3.6-35b-a3b-fast', speaker: null, choices: [
-      { id: 'qwen3.6-35b-a3b-fast', size: 21.3 * GB, fit: 'Part on the graphics card, slower', folder: '', speakers: [], default_speaker: null }] },
-    { role: 'listen', current: 'cohere-transcribe-nano', speaker: null, choices: [
-      { id: 'cohere-transcribe-nano', size: 0.4 * GB, fit: 'Runs on the processor', folder: '', speakers: [], default_speaker: null }] },
+    { role: 'talk', current: MINI.id, speaker: null, choices: [MINI, LFM] },
+    { role: 'talk-spoken', current: null, speaker: null, choices: [MINI, LFM] },
+    { role: 'quick', current: LFM.id, speaker: null, choices: [LFM, MINI] },
+    { role: 'talk-careful', current: QWEN.id, speaker: null, choices: [QWEN, MINI] },
+    { role: 'see', current: QWEN.id, speaker: null, choices: [QWEN] },
+    { role: 'listen', current: 'cohere-transcribe-nano', speaker: null, choices: [choice('cohere-transcribe-nano', 410 * MB, 'Runs on the processor')] },
     { role: 'voice', current: 'Kokoro-82M-F32', speaker: null, choices: [
-      { id: 'Kokoro-82M-F32', size: 258 * MB, fit: 'Runs on the processor', folder: 'Kokoro-82M-GGUF', speakers: ['af_heart', 'am_adam', 'bf_emma'], default_speaker: 'af_heart' },
-      { id: 'pocket-tts-en', size: 203 * MB, fit: 'Runs on the processor', folder: 'pocket-tts-without-voice-cloning', speakers: ['alba', 'bill_boerst'], default_speaker: null }] },
+      choice('Kokoro-82M-F32', 258 * MB, 'Runs on the processor', { folder: 'Kokoro-82M-GGUF', speakers: ['af_heart', 'am_adam', 'bf_emma'], default_speaker: 'af_heart' }),
+      choice('pocket-tts-en', 203 * MB, 'Runs on the processor', { folder: 'pocket-tts-without-voice-cloning', speakers: ['alba', 'bill_boerst'] })] },
+    { role: 'voice-to-voice', current: null, speaker: null, choices: [choice('LFM3-Omni-2B-Q4_K_M', 1.5 * GB, 'Fits on the graphics card, fast')] },
   ],
-  tried: [{ id: 'ZONOS3-Mini-Q8_0', size: 1.9 * GB, fit: 'Runs on the processor', folder: 'ZONOS3-Mini-GGUF', speakers: ['Savannah_en-American_F_1'], default_speaker: 'Savannah_en-American_F_1' }],
+  tried: [choice('ZONOS3-Mini-Q8_0', 1.9 * GB, 'Runs on the processor', { folder: 'ZONOS3-Mini-GGUF', speakers: ['Savannah_en-American_F_1'], default_speaker: 'Savannah_en-American_F_1' })],
 };
-const task = (page, role) => page.locator(`.task[data-role="${role}"]`);
+const SHELF = {
+  roles: ROLES,
+  models: [
+    { id: MINI.id, size: MINI.size, roles: ['talk'], state: { kind: 'Loaded' }, inputs: [], context: 16384 },
+    { id: QWEN.id, size: QWEN.size, roles: ['see', 'talk-careful'], state: { kind: 'Unloaded' }, inputs: ['image'], context: 16384 },
+    { id: LFM.id, size: LFM.size, roles: ['quick'], state: { kind: 'Unloaded' }, inputs: [], context: 32768 },
+  ],
+};
+const unload = id => ({ label: 'Unload', cmd: 'unload', id });
+const RUN = {
+  mini: { kind: 'model', id: MINI.id, name: `${MINI.id}, answers what you type`, state: 'Ready', progress: null, text: 'Ready, 1.0 GB on the graphics card, 8.0 GB in memory', gpu: 1 * GB, ram: 8 * GB, act: unload(MINI.id) },
+  lfm: { kind: 'model', id: LFM.id, name: `${LFM.id}, quick answers`, state: 'Loading', progress: 0.42, text: 'Loading, 42%', gpu: 0, ram: 0, act: unload(LFM.id) },
+  qwen: { kind: 'model', id: QWEN.id, name: `${QWEN.id}, careful answers`, state: 'Asleep', progress: null, text: 'Asleep, its memory let go; it wakes when asked', gpu: 0, ram: 0, act: unload(QWEN.id) },
+  dl: { kind: 'download', id: 'models', name: 'Downloading LFM3 1.7B', state: 'Downloading', progress: 0.48, text: '310/650 MB, 10 MB/s, 34 s left', gpu: 0, ram: 0, act: { label: 'Stop', cmd: 'stop_download', id: 'models' } },
+};
+const MEMORY = { ram_used: 12 * GB, ram_total: 31 * GB, gpu_used: 1.4 * GB, gpu_total: 4 * GB };
+const NOW = { engine: { kind: 'Ready' }, running: [RUN.mini, RUN.lfm, RUN.qwen], missing: [], memory: MEMORY, using: [] };
+const push = (page, n) => page.evaluate(n => window.__ch.now.onmessage(n), { engine: { kind: 'Ready' }, missing: [], running: [], using: [], ...n });
 
-test('Models starts with the roles: each job in plain words, and the model doing it', async () => {
-  const page = await openShelf({ roles: ROLES });
-  await page.waitForSelector('.task');
-  assert.deepEqual(await page.locator('.task .top .name').allInnerTexts(),
-    ['Answers what you type', 'Answers when you talk', 'Reads pictures', 'Writes down speech', 'Reads aloud']);
-  assert.equal(await task(page, 'talk').locator('.now').innerText(), 'minicpm5-15b-a2.5b');
-  assert.equal(await task(page, 'talk-spoken').locator('.now').innerText(), 'The same as typed questions');
-  assert.equal(await task(page, 'voice').locator('.now').innerText(), 'Kokoro-82M-GGUF');
-  // what is running comes first, then the roles, then the models, in the same list
-  const first = await page.evaluate(() => [...document.querySelector('.rows').children].slice(0, 2).map(e => e.className));
-  assert.deepEqual(first, ['tasks-item now-item', 'tasks-item']);
-  assert.equal(await page.locator('.rows > .row').count(), 3);
-  assert.ok(!(await page.locator('#roles').innerText()).match(/ASR|TTS|STT/));
-  await page.screenshot({ path: `${SHOTS}/dropdown-roles.png` });
+async function openShelf(extra = {}, script = {}) {
+  const page = await open({ ...READY, ...script, replies: { ...SHELF, ...extra } });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.click('button#models');
+  await page.waitForSelector('.card[data-view="models"] .job');
+  return page;
+}
+const job = (page, role) => page.locator(`.job[data-role="${role}"]`);
+const lineOf = async (page, role) => {
+  const j = job(page, role);
+  return [await j.locator('.model').innerText(), await j.locator('.state').innerText(), await j.locator('.size').innerText()];
+};
+
+test('Models is a board: one line per job with its model, what it is doing now, and its size', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  await page.waitForSelector('.job[data-role="quick"][data-state="loading"]');
+  assert.deepEqual(await page.locator('.job .job-name').allInnerTexts(),
+    ['Answers what you type', 'Answers when you talk', 'Quick', 'Careful', 'Reads pictures', 'Writes down speech', 'Reads aloud', 'Hears and answers aloud']);
+  assert.deepEqual(await lineOf(page, 'talk'), ['minicpm5-15b', 'in memory', '9.1 GB']);
+  assert.deepEqual(await lineOf(page, 'talk-spoken'), ['same as typed', 'in memory', '9.1 GB']);
+  assert.deepEqual(await lineOf(page, 'quick'), ['lfm3-1.7b', 'loading 42%', '1.2 GB']);
+  assert.deepEqual(await lineOf(page, 'talk-careful'), ['qwen3.6-35b', 'asleep', '21.3 GB']);
+  assert.deepEqual(await lineOf(page, 'listen'), ['cohere-transcribe', 'not loaded', '410 MB']);
+  assert.deepEqual(await lineOf(page, 'voice'), ['Kokoro-82M', 'not loaded', '258 MB']);
+  assert.deepEqual(await lineOf(page, 'voice-to-voice'), ['none chosen', '', '']);
+  // the whole name is there for whoever points at it
+  assert.equal(await job(page, 'talk').locator('.model').getAttribute('title'), MINI.id);
+  assert.equal(await page.locator('.shelf .find, #more').count(), 0, 'getting more lives in the full app');
+  await page.screenshot({ path: `${SHOTS}/dropdown-models.png` });
+  // live: the next picture changes the line, with nothing asked
+  await push(page, { ...NOW, running: [RUN.mini, { ...RUN.lfm, state: 'Ready', progress: null, text: 'Ready' }] });
+  await page.waitForSelector('.job[data-role="quick"][data-state="in-memory"]');
+  assert.deepEqual(await lineOf(page, 'talk-careful'), ['qwen3.6-35b', 'not loaded', '21.3 GB']);
 });
 
-test('changing a role lists what can do it, with size and fit, and the choice counts at once', async () => {
-  const page = await openShelf({ roles: ROLES });
-  await task(page, 'talk-spoken').locator('button:text("Change")').click();
-  const opts = task(page, 'talk-spoken').locator('.option');
-  assert.equal(await opts.count(), 2);
-  assert.match(await opts.nth(1).innerText(), /lfm3-1\.7b[\s\S]*1\.2 GB · Fits on the graphics card, fast/);
-  await page.screenshot({ path: `${SHOTS}/dropdown-roles-change.png` });
-  // the app now says the new choice
+test('a job line opens a chooser with only the models that can do that job: size, where it runs, whether it fits now', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  await job(page, 'talk').locator('button.job-line').click();
+  assert.equal(await job(page, 'talk').locator('button.job-line').getAttribute('aria-expanded'), 'true');
+  const opts = job(page, 'talk').locator('.option');
+  assert.deepEqual(await opts.evaluateAll(o => o.map(b => b.dataset.id)), [MINI.id, LFM.id]);
+  assert.equal(await opts.nth(0).getAttribute('aria-pressed'), 'true');
+  assert.match(await opts.nth(0).innerText(), /9\.1 GB[\s\S]*Part on the graphics card, slower\. In memory now/);
+  assert.match(await opts.nth(1).innerText(), /1\.2 GB[\s\S]*Fits on the graphics card, fast\. Fits in free graphics memory now/);
+  await page.screenshot({ path: `${SHOTS}/dropdown-models-choose.png` });
+  // one chooser at a time
+  await job(page, 'see').locator('button.job-line').click();
+  assert.equal(await page.locator('.job .options').count(), 1);
+  assert.deepEqual(await job(page, 'see').locator('.option').evaluateAll(o => o.map(b => b.dataset.id)), [QWEN.id]);
+  // too big for what is free now: says so before it is picked
+  await push(page, { ...NOW, memory: { ...MEMORY, gpu_used: 3.9 * GB, ram_used: 30 * GB } });
+  await page.waitForFunction(() => /Unload something first/.test(document.querySelector('.job[data-role="see"] .option').textContent));
+});
+
+test('picking is instant: the job uses the model and its line shows it at once', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  await job(page, 'talk-spoken').locator('button.job-line').click();
   await page.evaluate(roles => { roles.roles[1].current = 'lfm3-1.7b'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
-  await opts.nth(1).click();
-  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk-spoken', id: 'lfm3-1.7b' });
-  await page.waitForSelector('.task[data-role="talk-spoken"] .now:text("lfm3-1.7b")');
-  assert.equal(await task(page, 'talk-spoken').locator('.option[data-id="lfm3-1.7b"]').getAttribute('aria-pressed'), 'true');
+  await job(page, 'talk-spoken').locator(`.option[data-id="${LFM.id}"]`).click();
+  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk-spoken', id: LFM.id });
+  await page.waitForFunction(() => document.querySelector('.job[data-role="talk-spoken"] .model').textContent === 'lfm3-1.7b');
+  assert.deepEqual(await lineOf(page, 'talk-spoken'), ['lfm3-1.7b', 'loading 42%', '1.2 GB']);
+  // picked: the chooser closes and the line keeps the keys
+  assert.equal(await page.locator('.job .options').count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.closest('.job')?.dataset.role), 'talk-spoken');
 });
 
-test('a choice that is refused says why', async () => {
-  const page = await openShelf({ roles: ROLES, use_for: { error: 'lfm3-1.7b cannot do that.' } });
-  await task(page, 'talk').locator('button:text("Change")').click();
-  await task(page, 'talk').locator('.option[data-id="lfm3-1.7b"]').click();
+test('a pick that is refused says why', async () => {
+  const page = await openShelf({ use_for: { error: 'lfm3-1.7b cannot do that.' } });
+  await job(page, 'talk').locator('button.job-line').click();
+  await job(page, 'talk').locator(`.option[data-id="${LFM.id}"]`).click();
   await page.waitForSelector('.foot .detail:text("lfm3-1.7b cannot do that.")');
+  assert.equal(await job(page, 'talk').locator('.model').innerText(), 'minicpm5-15b');
 });
 
-test('the voice picker: voices with their speakers in plain words, and Hear it', async () => {
-  const page = await openShelf({ roles: ROLES });
-  await task(page, 'voice').locator('button:text("Change")').click();
-  const v = task(page, 'voice');
+test('the job being used right now is lit: in use, answering', async () => {
+  const page = await openShelf();
+  await push(page, { ...NOW, using: [{ role: 'talk', doing: 'answering' }, { role: 'voice', doing: 'reading aloud' }] });
+  await page.waitForSelector('.job[data-role="talk"][data-using]');
+  assert.equal(await job(page, 'talk').locator('.state').innerText(), 'in use: answering');
+  assert.equal(await job(page, 'voice').locator('.state').innerText(), 'in use: reading aloud');
+  assert.equal(await page.locator('.job[data-using]').count(), 2);
+  await page.screenshot({ path: `${SHOTS}/dropdown-models-in-use.png` });
+  await push(page, NOW);
+  await page.waitForFunction(() => !document.querySelector('.job[data-using]'));
+  assert.equal(await job(page, 'talk').locator('.state').innerText(), 'in memory');
+});
+
+test('Now: the graphics card memory, what fills it, Unload each, and a download with Stop', async () => {
+  const page = await openShelf();
+  await push(page, { ...NOW, running: [RUN.mini, RUN.lfm, RUN.dl] });
+  await page.waitForSelector('.now-strip .run[data-kind="download"]');
+  assert.match(await page.locator('.now-strip .mem-label').innerText(), /Graphics card memory[\s\S]*1\.4 GB used of 4\.0 GB/);
+  assert.equal(await page.locator('.now-strip .seg').count(), 1, 'one model on the card');
+  assert.equal(await page.locator('.now-strip .seg').getAttribute('title'), 'minicpm5-15b, 1.0 GB');
+  const mini = page.locator(`.now-strip .run[data-id="${MINI.id}"]`);
+  assert.equal(await mini.locator('.name').innerText(), 'minicpm5-15b');
+  // where its memory is, so it reads against the card's bar
+  assert.equal(await mini.locator('.live').innerText(), '1.0 GB on the card, 8.0 GB in memory');
+  assert.match(await mini.locator('.meta').textContent(), /^Ready/);
+  const dl = page.locator('.now-strip .run[data-kind="download"]');
+  assert.match(await dl.innerText(), /LFM3 1\.7B[\s\S]*48%/);
+  await page.screenshot({ path: `${SHOTS}/dropdown-running-now.png` });
+  await mini.locator('button.act').click();
+  assert.deepEqual((await calls(page, 'unload')).map(c => c[1]), [{ id: MINI.id }]);
+  assert.equal(await mini.locator('button.act').innerText(), 'Unloading…');
+  await dl.locator('button.act').click();
+  assert.equal((await calls(page, 'stop_download')).length, 1);
+  // nothing in memory: one quiet line; no card: the computer's memory instead
+  await push(page, { running: [], memory: { ram_used: 12 * GB, ram_total: 31 * GB, gpu_used: null, gpu_total: null } });
+  await page.waitForSelector('.now-strip .run.quiet');
+  assert.match(await page.locator('.now-strip .mem-label').innerText(), /^Memory[\s\S]*12\.0 GB used of 31\.0 GB/);
+});
+
+test('a missing job says so on its own line, with its one fix there', async () => {
+  const fix = { label: 'Get Kokoro, 310 MB', cmd: 'get_model', id: 'kokoro' };
+  const page = await openShelf();
+  await push(page, { ...NOW, missing: [
+    { job: 'Reads aloud', text: 'No voice yet.', fix },
+    { job: 'Draws pictures', text: 'The drawing engine is not downloaded yet.', fix: { label: 'Get the drawing engine', cmd: 'get_draw_engine', id: '' } },
+  ] });
+  await page.waitForSelector('.job[data-role="voice"][data-state="missing"]');
+  const v = job(page, 'voice');
+  assert.equal(await v.locator('.state').innerText(), 'missing');
+  assert.equal(await v.locator('.gap-text').innerText(), 'No voice yet.');
+  await v.locator('button.act').click();
+  assert.equal((await calls(page, 'get_model'))[0][1].id, 'kokoro');
+  assert.equal(await v.locator('button.act').innerText(), 'Starting…');
+  // drawing is not a role, so it gets its own line, last
+  const draw = job(page, 'draw');
+  assert.equal(await draw.locator('.job-name').innerText(), 'Draws pictures');
+  await draw.locator('button.act').click();
+  assert.equal((await calls(page, 'get_draw_engine')).length, 1);
+  assert.equal(await page.locator('.missing, h3:text("Missing")').count(), 0, 'no separate Missing list');
+  await page.screenshot({ path: `${SHOTS}/dropdown-models-missing.png` });
+  await push(page, NOW);
+  await page.waitForFunction(() => !document.querySelector('.job[data-state="missing"]'));
+  assert.equal(await job(page, 'draw').count(), 0);
+});
+
+test('by keyboard: arrows move between jobs, Enter opens the chooser, Esc closes it, focus is shown', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  const role = () => page.evaluate(() => document.activeElement.closest('.job')?.dataset.role);
+  await page.waitForFunction(() => document.activeElement.closest('.job'));
+  assert.equal(await role(), 'talk', 'the first job has the keys when Models opens');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await role(), 'quick');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await role(), 'talk-spoken');
+  await page.keyboard.press('End');
+  assert.equal(await role(), 'voice-to-voice');
+  await page.keyboard.press('Home');
+  assert.equal(await role(), 'talk');
+  const outline = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+  assert.equal(outline, 'solid', 'focus is visible');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.id), MINI.id, 'the chooser opens on the one in use');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.id), LFM.id);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.job .options').count(), 0);
+  assert.equal(await role(), 'talk');
+  assert.ok(await page.locator('.card[data-view="models"]').count(), 'Esc closed only the chooser');
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('#q').isVisible(), 'then Esc goes back to the box');
+});
+
+test('eight jobs and what is in memory fit the card with no scrolling, also on a 1280 x 720 screen', async () => {
+  for (const viewport of [{ width: 1280, height: 800 }, SMALL]) {
+    const page = await openShelf({ panel_place: { bar: 22, x: 1210 } }, { viewport });
+    await push(page, { ...NOW, running: [RUN.mini, RUN.lfm, RUN.dl] });
+    await page.waitForSelector('.now-strip .run[data-kind="download"]');
+    assert.equal(await page.locator('.job').count(), 8);
+    const b = await page.locator('.card').boundingBox();
+    assert.ok(b.height <= 560, `the card is ${b.height} tall`);
+    const [h, c] = await page.locator('.board-scroll').evaluate(e => [e.scrollHeight, e.clientHeight]);
+    assert.ok(h <= c, `the board scrolls: ${h} in ${c}`);
+    if (viewport === SMALL) await page.screenshot({ path: `${SHOTS}/dropdown-models-small-screen.png` });
+  }
+});
+
+test('Open in the full app goes to This computer, where getting more lives', async () => {
+  const page = await openShelf();
+  await page.click('#full');
+  assert.deepEqual((await calls(page, 'open_sheets'))[0][1], { view: 'computer' });
+});
+
+test('the voice chooser: voices with their speakers in plain words, and Hear it', async () => {
+  const page = await openShelf();
+  await job(page, 'voice').locator('button.job-line').click();
+  const v = job(page, 'voice');
   assert.deepEqual(await v.locator('.option .name').allInnerTexts(), ['Kokoro-82M-GGUF', 'pocket-tts-without-voice-cloning']);
-  assert.match(await v.locator('.option').first().innerText(), /258 MB · Runs on the processor · 3 speakers/);
+  assert.match(await v.locator('.option').first().innerText(), /258 MB[\s\S]*Runs on the processor\. 3 speakers/);
   assert.deepEqual(await v.locator('select.speaker option').allInnerTexts(), ['Heart, American woman', 'Adam, American man', 'Emma, British woman']);
   assert.equal(await v.locator('select.speaker').inputValue(), 'af_heart');
-  assert.equal(await page.locator('label[for="speaker-roles"]').innerText(), 'Speaker');
+  assert.equal(await page.locator('label[for="speaker-board"]').innerText(), 'Speaker');
   await page.screenshot({ path: `${SHOTS}/dropdown-roles-voice.png` });
-  // the app remembers the speaker, so it comes back chosen
-  await page.evaluate(roles => { roles.roles[4].speaker = 'bf_emma'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
+  await page.evaluate(roles => { roles.roles[6].speaker = 'bf_emma'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
   await v.locator('select.speaker').selectOption('bf_emma');
   assert.deepEqual((await calls(page, 'use_voice'))[0][1], { id: 'Kokoro-82M-F32', speaker: 'bf_emma' });
-  // nothing plays until Hear it is pressed
-  assert.equal((await calls(page, 'hear_voice')).length, 0);
-  await page.waitForSelector('.task[data-role="voice"] .now:text("Kokoro-82M-GGUF, Emma, British woman")');
+  assert.equal((await calls(page, 'hear_voice')).length, 0, 'nothing plays until Hear it');
+  await page.waitForFunction(() => document.querySelector('.job[data-role="voice"] .model').title === 'Kokoro-82M-GGUF, Emma, British woman');
   await v.locator('button:text("Hear it")').click();
   const [[, args]] = await calls(page, 'hear_voice');
   assert.deepEqual([args.id, args.speaker], ['Kokoro-82M-F32', 'bf_emma']);
@@ -361,100 +492,74 @@ test('the voice picker: voices with their speakers in plain words, and Hear it',
   assert.deepEqual((await calls(page, 'use_voice'))[1][1], { id: 'pocket-tts-en', speaker: null });
 });
 
+test('a new picture of the machine never takes the keys from the voice chooser', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  await job(page, 'voice').locator('button.job-line').click();
+  for (const sel of ['select.speaker', 'button.hear', '.option-row[data-id="ZONOS3-Mini-Q8_0"] button']) {
+    await job(page, 'voice').locator(sel).focus();
+    await push(page, { ...NOW, memory: { ...MEMORY, ram_used: Math.random() * GB } });
+    await page.waitForTimeout(100);
+    assert.ok(await page.evaluate(s => document.activeElement.matches(s), sel), `${sel} keeps the keys`);
+  }
+  // when the keys leave, the board catches up
+  await push(page, { ...NOW, running: [RUN.mini, { ...RUN.lfm, state: 'Ready', progress: null }] });
+  await job(page, 'talk').locator('button.job-line').focus();
+  await page.waitForSelector('.job[data-role="quick"][data-state="in-memory"]');
+});
+
+test('for answering jobs, the model in memory steps off for the new one: what it frees counts', async () => {
+  const page = await openShelf();
+  await push(page, { ...NOW, running: [{ ...RUN.mini, gpu: 3.5 * GB, ram: 1 * GB }], memory: { ...MEMORY, gpu_used: 3.9 * GB, ram_used: 30 * GB } });
+  await job(page, 'quick').locator('button.job-line').click();
+  assert.match(await job(page, 'quick').locator(`.option[data-id="${LFM.id}"]`).innerText(), /Fits now, in place of minicpm5-15b/);
+});
+
 test('a voice tried on this computer is copied in with one press, its size shown first', async () => {
-  const page = await openShelf({ roles: ROLES });
-  await task(page, 'voice').locator('button:text("Change")').click();
-  const tried = task(page, 'voice').locator('.option-row[data-id="ZONOS3-Mini-Q8_0"]');
+  const page = await openShelf();
+  await job(page, 'voice').locator('button.job-line').click();
+  const tried = job(page, 'voice').locator('.option-row[data-id="ZONOS3-Mini-Q8_0"]');
   assert.equal(await tried.locator('button').innerText(), 'Use, 1.9 GB');
-  assert.match(await task(page, 'voice').innerText(), /the original stays/);
+  assert.match(await job(page, 'voice').innerText(), /the original stays/);
   await tried.locator('button').click();
   assert.deepEqual((await calls(page, 'copy_voice'))[0][1], { id: 'ZONOS3-Mini-Q8_0' });
 });
 
-test('the roles are read again each time Models opens, so a choice made is still there', async () => {
-  const page = await openShelf({ roles: ROLES });
-  await page.waitForSelector('.task');
+test('the board is read again each time Models opens, so a choice made is still there', async () => {
+  const page = await openShelf();
   await page.click('#back');
-  await page.evaluate(roles => {
-    roles.roles[4].current = 'pocket-tts-en';
-    roles.roles[4].speaker = 'bill_boerst';
-    window.__replies = { ...(window.__replies || {}), roles };
-  }, structuredClone(ROLES));
+  await page.evaluate(roles => { roles.roles[6].current = 'pocket-tts-en'; window.__replies = { ...(window.__replies || {}), roles }; }, structuredClone(ROLES));
   await page.click('button#models');
-  await page.waitForSelector('.task[data-role="voice"] .now:text("pocket-tts-without-voice-cloning, Bill Boerst")');
+  await page.waitForFunction(() => document.querySelector('.job[data-role="voice"] .model').textContent === 'pocket-tts');
   assert.ok((await calls(page, 'roles')).length >= 2);
 });
 
-test('loading shows live progress, then on the card', async () => {
+test('a model loading by itself shows live on its line and in the footer', async () => {
   const page = await openShelf();
   await page.waitForFunction(() => window.__ch.watch_models);
   await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loading', progress: 0.4 } }));
-  const r = row(page, 'lfm3-1.7b');
-  assert.equal(await r.locator('.live').innerText(), 'Loading 40%');
-  assert.equal(await page.locator('.foot .state').innerText(), 'Loading');
+  assert.equal(await job(page, 'quick').locator('.state').innerText(), 'loading 40%');
   assert.equal(await page.locator('.foot .detail').innerText(), 'lfm3-1.7b, 40%');
-  assert.equal(await r.getAttribute('data-state'), 'Loading');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
   await page.screenshot({ path: `${SHOTS}/dropdown-models-loading.png` });
   await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loaded' } }));
-  assert.equal(await r.locator('.live').innerText(), 'Loaded');
+  assert.equal(await job(page, 'quick').locator('.state').innerText(), 'in memory');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
 });
 
-test('a row opens its actions: use for Ask, load and unload', async () => {
-  const page = await openShelf();
-  await row(page, 'lfm3-1.7b').locator('.top').click();
-  await row(page, 'lfm3-1.7b').locator('button:text("Use for Ask")').click();
-  assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk', id: 'lfm3-1.7b' });
-  await page.waitForFunction(() => document.querySelector('.row[data-id="lfm3-1.7b"] .role')?.textContent.includes('Ask'));
-  assert.equal(await row(page, 'minicpm5-15b-a2.5b').locator('.role').count(), 0);
-  await row(page, 'lfm3-1.7b').locator('button:text("Load")').click();
-  assert.deepEqual((await calls(page, 'load'))[0][1], { id: 'lfm3-1.7b' });
-  await row(page, 'minicpm5-15b-a2.5b').locator('.top').click();
-  await row(page, 'minicpm5-15b-a2.5b').locator('button:text("Unload")').click();
-  assert.deepEqual((await calls(page, 'unload'))[0][1], { id: 'minicpm5-15b-a2.5b' });
-});
-
-test('a refused action says why', async () => {
-  const page = await openShelf({ load: { error: 'The engine said no.' } });
-  await row(page, 'lfm3-1.7b').locator('.top').click();
-  await row(page, 'lfm3-1.7b').locator('button:text("Load")').click();
-  await page.waitForSelector('.foot .detail:text("The engine said no.")');
-});
-
-test('get more finds models, says how each fits, and downloads with progress', async () => {
-  const page = await openShelf();
-  await page.click('button#more');
-  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
-  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
-  const big = page.locator('.row[data-repo="ggml-org/Qwen4-35B-A3B-GGUF"]');
-  assert.equal(await small.locator('.name').innerText(), 'gemma-4-E2B-it');
-  assert.match(await small.locator('.meta').innerText(), /Slower, from memory/);
-  assert.match(await big.locator('.meta').innerText(), /Too big for this computer/);
-  assert.ok(await big.locator('button:text("Download")').isDisabled());
-  await page.screenshot({ path: `${SHOTS}/dropdown-get-more.png` });
-  await small.locator('button:text("Download")').click();
-  assert.deepEqual((await calls(page, 'download'))[0][1].repo, 'ggml-org/gemma-4-E2B-it-GGUF');
-  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Progress', done: 1.2 * 2 ** 30, total: 3.2 * 2 ** 30 }));
-  assert.equal(await small.locator('.live').innerText(), '1.2 of 3.2 GB');
-  assert.equal(await page.locator('.foot .detail').innerText(), 'gemma-4-E2B-it-GGUF, 1.2 of 3.2 GB');
-  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
-  await page.screenshot({ path: `${SHOTS}/dropdown-downloading.png` });
-  await small.locator('button:text("Stop")').click();
-  assert.equal((await calls(page, 'stop_download')).length, 1);
-  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Failed', text: 'Stopped.' }));
-  assert.equal(await small.locator('.live').innerText(), 'Stopped.');
-  await small.locator('button:text("Download")').click();
-  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Done' }));
-  assert.equal(await small.locator('.live').innerText(), 'Downloaded. Adding it…');
-});
-
-test('typing in get more searches', async () => {
-  const page = await openShelf();
-  await page.click('button#more');
-  await page.fill('#find', 'coder');
-  await page.press('#find', 'Enter');
-  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'search' && c[1].query === 'coder'));
+test('names and errors from the computer go on the board as text', async () => {
+  const bad = '<img src=x onerror="window.__pwned=1">';
+  const roles = structuredClone(ROLES);
+  roles.roles[0].current = bad;
+  roles.roles[0].choices = [choice(bad, GB, bad)];
+  const page = await openShelf({ roles });
+  await push(page, { line: { state: 'Could not load', detail: bad, level: 'fail', text: bad }, running: [{ ...RUN.mini, id: bad, name: bad, state: 'Failed', text: bad, act: { label: 'Try again', cmd: 'load', id: bad } }], missing: [{ job: 'Reads aloud', text: bad, fix: null }] });
+  await page.waitForSelector('.now-strip .run[data-state="Failed"]');
+  await job(page, 'talk').locator('button.job-line').click();
+  assert.equal(await page.locator('.shelf img, .foot img').count(), 0);
+  assert.equal(await job(page, 'talk').locator('.model').getAttribute('title'), bad);
+  assert.equal(await job(page, 'voice').locator('.gap-text').innerText(), bad);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
 });
 
 test('under the answer: which model wrote it', async () => {
@@ -479,33 +584,6 @@ test('New starts a fresh conversation, the way out of one grown too long', async
   await page.press('#q', 'Enter');
   await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
   assert.deepEqual((await calls(page, 'ask'))[1][1].messages, [['user', 'second']]);
-});
-
-test('after a download the panel follows the restart and shows the new model', async () => {
-  const page = await openShelf();
-  await page.click('button#more');
-  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
-  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
-  await small.locator('button:text("Download")').click();
-  const before = (await calls(page, 'models')).length;
-  await page.evaluate(() => { window.__status = { kind: 'Ready' }; window.__ch.download.onmessage({ kind: 'Done' }); });
-  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'Adding the new model' }; });
-  await page.waitForTimeout(600);
-  await page.evaluate(() => { window.__status = { kind: 'Ready' }; });
-  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("Added. It is in Your models")');
-  assert.ok((await calls(page, 'models')).length > before);
-});
-
-test('a restart that fails after a download says why', async () => {
-  const page = await openShelf();
-  await page.click('button#more');
-  const small = page.locator('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
-  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
-  await small.locator('button:text("Download")').click();
-  await page.evaluate(() => { window.__status = { kind: 'Starting', text: 'x' }; window.__ch.download.onmessage({ kind: 'Done' }); });
-  await page.waitForTimeout(600);
-  await page.evaluate(() => { window.__status = { kind: 'Failed', text: 'The engine did not start.' }; });
-  await page.waitForSelector('.row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("The engine did not start.")');
 });
 
 /* Draw */
@@ -648,20 +726,6 @@ test('opened from a key it sits at the right, under the bar', async () => {
   assert.equal(Math.round(b.x + b.width), 1280 - 8);
 });
 
-test('a long list of models scrolls inside a card that is never the whole screen', async () => {
-  const many = Array.from({ length: 12 }, (_, i) => ({ id: `model-${i}`, size: 2 ** 30, roles: [], state: { kind: 'Unloaded' }, inputs: [], context: 8192 }));
-  const page = await open({ ...READY, viewport: SMALL, replies: { ...SHELF, models: many, panel_place: { bar: 22, x: 1210 } } });
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('button#models');
-  await page.waitForSelector('.row[data-id="model-11"]');
-  const b = await page.locator('.card').boundingBox();
-  assert.ok(b.height <= 560, `the card is ${b.height} tall`);
-  assert.ok(b.y + b.height <= 720 - 8);
-  const rows = await page.locator('.rows').evaluate(e => [e.scrollHeight, e.clientHeight]);
-  assert.ok(rows[0] > rows[1], 'the list scrolls');
-  await page.screenshot({ path: `${SHOTS}/dropdown-models-small-screen.png` });
-});
-
 test('a question waiting for the engine is dropped when a picture is asked for instead', async () => {
   const page = await open({ status: [{ kind: 'Starting', text: 'Starting the engine' }], pieces: [] });
   await page.fill('#q', 'what is a fox?');
@@ -681,7 +745,7 @@ test('Models has a Back at the top that returns to the box', async () => {
   const page = await open({ ...READY, replies: SHELF });
   await page.waitForSelector('.foot .state:text("Ready")');
   await page.click('button#models');
-  await page.waitForSelector('.shelf .row');
+  await page.waitForSelector('.shelf .job');
   assert.ok(await page.locator('#back').isVisible(), 'a Back at the top');
   assert.ok(!(await page.locator('button#models').isVisible()), 'no second, confusing way');
   await page.click('#back');
@@ -690,25 +754,15 @@ test('Models has a Back at the top that returns to the box', async () => {
   assert.ok(await page.locator('button#models').isVisible());
 });
 
-test('Back from Get more returns to Your models, then to the box', async () => {
-  const page = await open({ ...READY, replies: SHELF });
-  await page.waitForSelector('.foot .state:text("Ready")');
-  await page.click('button#models');
-  await page.click('button#more');
-  assert.equal(await page.locator('.shelf-title').innerText(), 'Get more');
-  await page.click('#back');
-  assert.equal(await page.locator('.shelf-title').innerText(), 'Models');
-  await page.click('#back');
-  assert.ok(await page.locator('#q').isVisible());
-});
-
 test('Esc steps back one view at a time and closes only from the box', async () => {
   const page = await open({ ...READY, replies: SHELF });
   await page.waitForSelector('.foot .state:text("Ready")');
   await page.click('button#models');
-  await page.click('button#more');
+  await page.waitForSelector('.job');
+  await page.locator('.job[data-role="talk"] button.job-line').click();
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('.shelf-title').innerText(), 'Models');
+  assert.equal(await page.locator('.job .options').count(), 0, 'first the chooser closes');
+  assert.ok(await page.locator('.shelf').isVisible());
   await page.keyboard.press('Escape');
   assert.ok(await page.locator('#q').isVisible());
   assert.equal((await calls(page, 'hide_panel')).length, 0, 'not closed while stepping back');
@@ -1543,18 +1597,7 @@ test('first run by keyboard: the starter pack has focus, Tab reaches just talk, 
 });
 
 /* states: the app's live picture of what the machine is doing */
-const GBs = 2 ** 30;
 const LINE = (state, detail, level = 'work') => ({ state, detail, level, text: `${state} ${detail}` });
-const RUNNING = [
-  { kind: 'model', id: 'minicpm5-15b-a2.5b', name: 'minicpm5-15b-a2.5b, answers what you type', state: 'Ready', progress: null, text: 'Ready, 3.0 GB on the graphics card, 300 MB in memory', gpu: 3 * GBs, ram: 300 * 2 ** 20, act: { label: 'Unload', cmd: 'unload', id: 'minicpm5-15b-a2.5b' } },
-  { kind: 'download', id: 'models', name: 'Downloading LFM3 1.7B', state: 'Downloading', progress: 0.48, text: '310/650 MB, 10 MB/s, 34 s left', gpu: 0, ram: 0, act: { label: 'Stop', cmd: 'stop_download', id: 'models' } },
-  { kind: 'voice', id: 'voice', name: 'The voice', state: 'Starting', progress: null, text: 'Starting, on the processor', gpu: 0, ram: 0, act: null },
-];
-const MISSING = [
-  { job: 'Draws pictures', text: 'No drawing model.', fix: { label: 'Get FLUX 3 Klein, 5.9 GB', cmd: 'get_model', id: 'flux3-image-klein' } },
-  { job: 'Reads aloud', text: 'No voice yet.', fix: { label: 'Get the drawing engine', cmd: 'get_draw_engine', id: '' } },
-];
-const push = (page, n) => page.evaluate(n => window.__ch.now.onmessage(n), { engine: { kind: 'Ready' }, missing: [], running: [], ...n });
 const footText = async page => `${await page.locator('.foot .state').innerText()} ${await page.locator('.foot .detail').innerText()}`.trim();
 
 test('the footer says what the machine is doing: loading, unloading, downloading, the voice starting', async () => {
@@ -1607,69 +1650,6 @@ test('the page knows its own listening, speaking and drawing better: those lines
   await push(page, { line: LINE('Speaking', '') });
   await page.waitForTimeout(300);
   assert.equal(await page.locator('.foot .state').innerText(), 'Thinking');
-});
-
-test('Running now lists each running thing with its state, memory and its Unload or Stop', async () => {
-  const page = await openShelf();
-  await push(page, { line: LINE('Downloading', 'LFM3 1.7B 310/650 MB · 34 s'), running: RUNNING, missing: MISSING });
-  await page.waitForSelector('.running .run[data-kind="model"]');
-  const model = page.locator('.running .run[data-id="minicpm5-15b-a2.5b"]');
-  assert.equal(await model.locator('.name').innerText(), 'minicpm5-15b-a2.5b, answers what you type');
-  assert.equal(await model.locator('.meta').innerText(), 'Ready, 3.0 GB on the graphics card, 300 MB in memory');
-  const dl = page.locator('.running .run[data-kind="download"]');
-  assert.equal(await dl.locator('.live').innerText(), 'Downloading');
-  assert.equal(await dl.locator('.meta').innerText(), '310/650 MB, 10 MB/s, 34 s left');
-  assert.equal(await page.locator('.running .run[data-kind="voice"] .act').count(), 0, 'nothing to press for the voice starting');
-  await page.screenshot({ path: `${SHOTS}/dropdown-running-now.png` });
-  await model.locator('button.act').click();
-  assert.deepEqual((await calls(page, 'unload')).map(c => c[1]), [{ id: 'minicpm5-15b-a2.5b' }]);
-  assert.equal(await model.locator('button.act').innerText(), 'Unloading…');
-  assert.ok(await model.locator('button.act').isDisabled());
-  await dl.locator('button.act').click();
-  assert.equal((await calls(page, 'stop_download')).length, 1);
-});
-
-test('Missing says each job with nothing to do it, and its one fix', async () => {
-  const page = await openShelf();
-  await push(page, { running: [], missing: MISSING });
-  await page.waitForSelector('.missing .gap');
-  assert.deepEqual(await page.locator('.missing .gap .name').allInnerTexts(), ['Draws pictures', 'Reads aloud']);
-  assert.equal(await page.locator('.missing .gap').first().locator('.meta').innerText(), 'No drawing model.');
-  await page.locator('.missing .gap').first().locator('button.act').click();
-  const [[, args]] = await calls(page, 'get_model');
-  assert.equal(args.id, 'flux3-image-klein');
-  await page.locator('.missing .gap').nth(1).locator('button.act').click();
-  assert.equal((await calls(page, 'get_draw_engine')).length, 1);
-  assert.equal(await page.locator('.running .run.quiet').innerText(), 'Nothing is running. Models load when they are asked.');
-  // nothing missing: the heading goes too
-  await push(page, { running: [], missing: [] });
-  await page.waitForFunction(() => document.querySelector('.missing').hidden);
-  assert.ok(await page.locator('h3.tasks-title:text("Missing")').isHidden());
-});
-
-test('Running now changes live as the app says, with no asking', async () => {
-  const page = await openShelf();
-  const loading = { ...RUNNING[0], state: 'Loading', progress: 0.42, text: 'Loading, 42%' };
-  await push(page, { running: [loading] });
-  await page.waitForSelector('.running .run[data-state="Loading"]');
-  const before = (await page.evaluate(() => window.__calls.length));
-  await push(page, { running: [RUNNING[0]] });
-  await page.waitForSelector('.running .run[data-state="Ready"]');
-  await push(page, { running: [{ ...RUNNING[0], state: 'Unloading', text: 'Leaving memory', act: null }] });
-  await page.waitForSelector('.running .run[data-state="Unloading"]');
-  await push(page, { running: [] });
-  await page.waitForSelector('.running .run.quiet');
-  assert.equal(await page.evaluate(() => window.__calls.length), before, 'the page asked the app nothing');
-});
-
-test('names and errors from the computer go on the page as text', async () => {
-  const page = await openShelf();
-  const bad = '<img src=x onerror="window.__pwned=1">';
-  await push(page, { line: LINE('Could not load', bad, 'fail'), running: [{ ...RUNNING[0], id: bad, name: bad, state: 'Failed', text: bad, act: { label: 'Try again', cmd: 'load', id: bad } }], missing: [{ job: 'Reads aloud', text: bad, fix: null }] });
-  await page.waitForSelector('.running .run[data-state="Failed"]');
-  assert.equal(await page.locator('.running img, .missing img, .foot img').count(), 0);
-  assert.equal(await page.locator('.running .run .name').innerText(), bad);
-  assert.equal(await page.evaluate(() => window.__pwned), undefined);
 });
 
 test('nothing is polled at rest: the page asks the app nothing while nothing changes', async () => {

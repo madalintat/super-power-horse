@@ -37,18 +37,29 @@
     <h2 id="machine-h">This computer</h2>
     <div class="hw"></div>
     <div class="mem" aria-live="polite"></div>
-    <h3 id="running-h" class="tasks-title">Running now</h3>
-    <ul class="tasks running" id="running-app" aria-labelledby="running-h"></ul>
-    <h3 id="missing-h" class="tasks-title">Missing</h3>
-    <ul class="tasks missing" id="missing-app" aria-labelledby="missing-h"></ul>
-    <h3 id="roles-h" class="tasks-title">Roles</h3>
-    <ul class="tasks" id="roles-app" aria-labelledby="roles-h"></ul>
+    <h3 id="running-h" class="tasks-title">In memory now</h3>
+    <ul class="running" id="running-app" aria-labelledby="running-h"></ul>
+    <h3 id="board-h" class="tasks-title">Jobs, and the model doing each</h3>
+    <ul class="board" id="board-app" aria-labelledby="board-h"></ul>
     <p class="said" aria-live="polite"></p>
-    <table class="models">
-      <thead><tr><th>Model</th><th>Size</th><th>How it fits</th><th></th></tr></thead>
+    <h3 id="models-h" class="tasks-title">Every model on this computer</h3>
+    <table class="models" aria-labelledby="models-h">
+      <thead><tr><th>Model</th><th>Size</th><th>Can</th><th>Used for</th><th>How it fits</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
     <p class="legend"><span>Solid: on the graphics card, fast</span><span>Hatched: spills into memory, slower</span></p>
+    <p class="legend">Remove from list takes a model out of this list and out of the engine. Its files stay in the models folder.</p>
+    <div class="off-list" hidden>
+      <h3 id="off-h" class="tasks-title">Off the list</h3>
+      <ul aria-labelledby="off-h"></ul>
+    </div>
+    <h3 id="more-h" class="tasks-title">Get more</h3>
+    <form class="find" autocomplete="off">
+      <label class="hidden" for="find">Find a model on Hugging Face</label>
+      <input id="find" type="search" placeholder="Find a model on Hugging Face" spellcheck="false">
+      <button id="find-more" class="act" type="submit">Look</button>
+    </form>
+    <ul class="more" aria-labelledby="more-h"></ul>
   </section>
 </div>
 <script type="module" src="app.js"></script>

@@ -3,10 +3,18 @@
 # the words must come back. Never plays a sound in the room: `-o` writes a WAV,
 # and the spoken path plays into a stand-in pw-play that keeps what it is given.
 # usage: tools/check-speak.sh <horse binary>
-# needs a horse that can listen (the running app, or its own engine)
+# Its own settings and data, so `horse listen` starts its own engine and never uses
+# a running horse; any sound goes to a PipeWire of its own with no hardware.
 set -eu
 BIN=$(realpath "$1")
-T=$(mktemp -d); chmod 700 "$T"; trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); chmod 700 "$T"
+trap 'command -v sound_stop > /dev/null && sound_stop; rm -rf "$T"' EXIT
+trap 'exit 1' INT TERM
+mkdir -p "$T/config/super-power-horse"
+printf '{"gateway_port": %d, "key": "horse-check"}' $((20000 + $$ % 20000)) > "$T/config/super-power-horse/config.json"
+export XDG_CONFIG_HOME="$T/config"
+. "$(dirname "$0")/private-data.sh"
+. "$(dirname "$0")/private-sound.sh"
 words() { tr 'A-Z' 'a-z' | tr -cd 'a-z \n' | tr -s ' '; }
 SAID="The weather in the mountains changed quickly this afternoon. We packed our bags and walked back down before the rain began."
 
@@ -25,9 +33,12 @@ echo "heard back: $heard"
 
 # out loud, but into a stand-in player: one file per sentence, in order
 mkdir -p "$T/bin" "$T/played"
+# the sound comes on standard input ("-") as it is made, after a --target if one is given
 cat > "$T/bin/pw-play" <<EOF
 #!/bin/sh
-cp "\$1" "$T/played/\$(ls "$T/played" | wc -l).wav"
+[ "\$1" = --target ] && shift 2
+f="$T/played/\$(ls "$T/played" | wc -l).wav"
+if [ "\$1" = - ]; then cat > "\$f"; else cp "\$1" "\$f"; fi
 EOF
 chmod +x "$T/bin/pw-play"
 PATH="$T/bin:$PATH" "$BIN" speak "$SAID" 2> "$T/progress" || { echo "FAIL: horse speak failed"; cat "$T/progress"; exit 1; }

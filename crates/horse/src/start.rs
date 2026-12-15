@@ -58,7 +58,9 @@ pub fn bring_up(
     on_progress: &mut dyn FnMut(u64, u64),
     on_note: &mut dyn FnMut(&str),
 ) -> Result<(Engine, Vec<models::LocalModel>), String> {
-    let (list, notes) = models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists());
+    let (mut list, notes) = models::import(cfg.preset.as_deref(), &cfg.models_dir, &|p| p.exists());
+    // taken off the list by the user: the files stay, the engine leaves them out
+    list.retain(|m| !cfg.hidden.contains(&m.id));
     for n in &notes {
         on_note(&format!("Skipped {n}"));
     }

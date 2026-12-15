@@ -193,28 +193,37 @@ pub async fn this_computer() -> serde_json::Value {
     })
 }
 
+/// Opens the full app; `view` "computer" opens it on This computer.
 #[tauri::command]
-pub fn open_sheets(app: AppHandle) {
+pub fn open_sheets(app: AppHandle, view: Option<String>) {
     crate::panel::set_open(false);
-    show(&app);
+    show_at(&app, view.as_deref() == Some("computer"));
 }
 
 /// The full-app window: a normal window, made the first time it is asked for.
 pub fn show(app: &AppHandle) {
+    show_at(app, false);
+}
+
+fn show_at(app: &AppHandle, computer: bool) {
     if let Some(w) = app.get_webview_window("sheets") {
+        if computer {
+            let _ = w.eval("location.hash = 'computer'; window.dispatchEvent(new HashChangeEvent('hashchange'))");
+        }
         let _ = w.show();
         let _ = w.set_focus();
         return;
     }
-    let made = tauri::WebviewWindowBuilder::new(
-        app,
-        "sheets",
-        tauri::WebviewUrl::App("app/index.html".into()),
-    )
-    .title("Super Power Horse")
-    .inner_size(1200.0, 760.0)
-    .min_inner_size(820.0, 520.0)
-    .build();
+    let page = if computer {
+        "app/index.html#computer"
+    } else {
+        "app/index.html"
+    };
+    let made = tauri::WebviewWindowBuilder::new(app, "sheets", tauri::WebviewUrl::App(page.into()))
+        .title("Super Power Horse")
+        .inner_size(1200.0, 760.0)
+        .min_inner_size(820.0, 520.0)
+        .build();
     if let Err(e) = made {
         eprintln!("Could not open the sheets: {e}");
     }

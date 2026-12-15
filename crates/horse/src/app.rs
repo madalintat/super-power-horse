@@ -60,9 +60,11 @@ pub(crate) struct Shared {
 
 pub(crate) enum Msg {
     Quit,
-    /// Start the engine again with the models now on disk (after a download).
-    Restart,
+    /// Start the engine again with the models now on disk, saying why (after a download: [`ADDING`]).
+    Restart(String),
 }
+
+pub(crate) const ADDING: &str = "Adding the new model";
 
 const STILL: &[u8] = include_bytes!("../../../assets/horse/tray-still.png");
 const GALLOP: [&[u8]; 9] = [
@@ -307,8 +309,8 @@ fn run_engine<E>(
                     status(Status::Failed(e));
                 }
             }
-            Ok(Msg::Restart) => {
-                status(Status::Starting("Adding the new model".into()));
+            Ok(Msg::Restart(why)) => {
+                status(Status::Starting(why));
                 drop(engine.take()); // the old engine stops before the new one starts
                 engine = start(false, &mut status);
             }
@@ -568,6 +570,8 @@ fn run_with(open: bool, sheets: bool) {
             crate::shelf::use_for,
             crate::shelf::roles,
             crate::shelf::use_voice,
+            crate::shelf::list_model,
+            crate::shelf::hidden_models,
             crate::shelf::copy_voice,
             crate::speaking::hear_voice,
             crate::shelf::search,
@@ -746,9 +750,25 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_says_why_it_starts_again() {
+        let seen = drive(
+            vec![Msg::Restart("Taking huge off the list".into()), Msg::Quit],
+            vec![Ok(()), Ok(())],
+        );
+        assert_eq!(
+            seen,
+            ["ready", "starting Taking huge off the list", "ready"]
+        );
+    }
+
+    #[test]
     fn a_failed_restart_can_be_tried_again() {
         let seen = drive(
-            vec![Msg::Restart, Msg::Restart, Msg::Quit],
+            vec![
+                Msg::Restart(ADDING.into()),
+                Msg::Restart(ADDING.into()),
+                Msg::Quit,
+            ],
             vec![Ok(()), Err("no".into()), Ok(())],
         );
         assert_eq!(
@@ -766,7 +786,7 @@ mod tests {
     #[test]
     fn a_failed_first_start_still_listens_for_a_restart_and_quit() {
         let seen = drive(
-            vec![Msg::Restart, Msg::Quit],
+            vec![Msg::Restart(ADDING.into()), Msg::Quit],
             vec![Err("No models found".into()), Ok(())],
         );
         assert_eq!(

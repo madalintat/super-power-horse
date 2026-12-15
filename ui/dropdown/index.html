@@ -43,13 +43,15 @@
     <header class="shelf-head">
       <button id="back" class="plain back" type="button">Back</button>
       <h2 class="shelf-title">Models</h2>
-      <button id="more" class="plain" type="button">Get more</button>
+      <button id="full" class="plain" type="button">Open in the full app</button>
     </header>
-    <form class="find" autocomplete="off">
-      <label class="hidden" for="find">Find a model</label>
-      <input id="find" type="search" placeholder="Find a model" spellcheck="false">
-    </form>
-    <ul class="rows"></ul>
+    <section class="now-strip" aria-label="In memory now">
+      <div class="mem-strip" hidden></div>
+      <ul class="running" aria-label="Running now"></ul>
+    </section>
+    <div class="board-scroll">
+      <ul id="board" class="board" aria-label="Jobs and the model doing each"></ul>
+    </div>
   </section>
   <section class="first" aria-label="Getting started">
     <h2 class="first-title">Getting started</h2>

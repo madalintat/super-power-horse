@@ -85,17 +85,6 @@ body[data-view="computer"] :is(.mid, .right) { display: none; }
 .mem b { font-weight: 400; font-size: 32px; line-height: 1.1; letter-spacing: -.03em; }
 .mem b span { font-size: 16px; color: var(--color-ink-2); letter-spacing: 0; margin-left: var(--s1); }
 .mem p { margin: var(--s1) 0 0; color: var(--color-ink-2); font-size: 14px; }
-/* running now and missing: a row each, with its one button */
-.run, .gap { position: relative; padding: var(--s3) 0; border-bottom: 1px solid var(--color-rule); }
-.run .top, .gap .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
-.run .name, .gap .name { font-weight: 500; overflow-wrap: anywhere; }
-.run .live { flex: none; font-size: 14px; color: var(--color-ink-2); }
-.run:is([data-state="Loading"], [data-state="Waking"], [data-state="Downloading"], [data-state="Drawing"], [data-state="Starting"], [data-state="Unloading"]) .live { color: var(--color-pen); }
-.run .meta, .gap .meta { margin: 2px 0 0; font-size: 14px; color: var(--color-ink-2); overflow-wrap: anywhere; }
-.run.quiet { color: var(--color-ink-3); font-size: 14px; }
-.run .bar { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; }
-.run .bar::after { content: ""; display: block; height: 100%; background: var(--color-pen); transform: scaleX(var(--done, 0)); transform-origin: left; transition: transform .3s ease-out; }
-.run .acts, .gap .acts { display: flex; gap: var(--s2); margin-top: var(--s2); }
 .models { width: 100%; border-collapse: collapse; margin-top: var(--s4); }
 .models th { text-align: left; font-weight: 400; color: var(--color-ink-3); font-size: 14px; padding: var(--s3) var(--s4) var(--s3) 0; border-bottom: 1px solid var(--color-rule); }
 .models td { padding: var(--s4) var(--s4) var(--s4) 0; border-bottom: 1px solid var(--color-rule); vertical-align: middle; }
@@ -107,27 +96,80 @@ body[data-view="computer"] :is(.mid, .right) { display: none; }
 .legend { display: flex; gap: var(--s6); margin: var(--s4) 0 0; color: var(--color-ink-2); font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
 
-/* roles: which model does each job */
-.tasks-title { margin: var(--s8) 0 var(--s2); font-size: 15px; font-weight: 500; color: var(--color-ink-2); }
-.tasks, .options { list-style: none; margin: 0; padding: 0; }
-.tasks { max-width: 720px; }
-.task { padding: var(--s3) 0; border-bottom: 1px solid var(--color-rule); }
-.task .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
-.task .name { font-weight: 500; overflow-wrap: anywhere; }
-.task .meta { margin: 2px 0 0; font-size: 14px; color: var(--color-ink-3); overflow-wrap: anywhere; }
-.task .now { color: var(--color-ink-2); }
-.options { margin-top: var(--s2); display: flex; flex-direction: column; gap: 2px; }
-.option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; font: inherit; color: var(--color-ink); text-align: left; background: var(--color-clear); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s2) var(--s3); cursor: pointer; }
-.option .meta { margin: 0; }
+/* the board, what is in memory, and getting more: the dropdown's pieces, drawn bigger */
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.tasks-title { margin: var(--s8) 0 var(--s3); font-size: 15px; font-weight: 500; color: var(--color-ink-2); }
+.running { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2); max-width: 880px; }
+.run { position: relative; display: inline-flex; align-items: center; gap: var(--s3); min-height: 34px; padding: 0 var(--s1) 0 var(--s3); font-size: 14px; border: 1px solid var(--color-rule); border-radius: var(--r-ctl); }
+.run .name { font-weight: 500; }
+.run .live { color: var(--color-ink-2); }
+.run:is([data-state="Loading"], [data-state="Waking"], [data-state="Downloading"], [data-state="Drawing"], [data-state="Starting"], [data-state="Unloading"]) .live { color: var(--color-pen); }
+.run:is([data-state="Failed"], [data-state="Stalled"], [data-state="Stopped"]) { flex-wrap: wrap; width: 100%; padding: var(--s2) var(--s1) var(--s2) var(--s3); }
+.run .meta { flex-basis: 100%; order: 3; color: var(--color-ink-2); overflow-wrap: anywhere; }
+.run .act { border-color: var(--color-clear); background: var(--color-clear); }
+.run .bar { position: absolute; left: var(--s3); right: var(--s3); bottom: -1px; height: 2px; }
+.bar::after { content: ""; display: block; height: 100%; background: var(--color-pen); transform: scaleX(var(--done, 0)); transform-origin: left; transition: transform .3s ease-out; }
+.run.quiet { min-height: 0; padding: 0; border: 0; color: var(--color-ink-3); }
+.board { list-style: none; margin: 0; padding: 0; max-width: 880px; border-top: 1px solid var(--color-rule); }
+.job { border-bottom: 1px solid var(--color-rule); }
+.job .job-line {
+  display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(0, 1.6fr) minmax(0, 1fr) 80px; align-items: center; column-gap: var(--s4); width: 100%; padding: var(--s3) var(--s3);
+  font: inherit; color: inherit; text-align: left; background: var(--color-clear); border: 0;
+}
+button.job-line { cursor: pointer; }
+button.job-line:hover, button.job-line[aria-expanded="true"] { background: var(--color-desk); }
+button.job-line:active { transform: translateY(1px); }
+button.job-line:focus-visible { outline: 2px solid var(--color-pen); outline-offset: -2px; border-radius: var(--r-ctl); }
+.job-name { font-weight: 500; }
+.job .model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .state { display: flex; align-items: center; gap: var(--s2); font-size: 14px; color: var(--color-ink-2); }
+.job .size { justify-self: end; color: var(--color-ink-3); font-size: 14px; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-ink-3); }
+.job[data-state="in-memory"] .dot { background: var(--color-ink); box-shadow: none; }
+.job[data-state="asleep"] .dot { box-shadow: inset 0 0 0 1.5px var(--color-ink); }
+.job:is([data-state="loading"], [data-using]) .dot { background: var(--color-pen); box-shadow: none; }
+.job:is([data-state="loading"], [data-using]) .state { color: var(--color-pen); }
+.job:is([data-state="none"], [data-state="missing"]) .dot { display: none; }
+.job:is([data-state="missing"], [data-state="failed"]) .state { color: var(--color-ink); font-weight: 500; }
+.job[data-state="none"] .model, .job[data-role="talk-spoken"] .model { color: var(--color-ink-3); }
+.job[data-using] .job-line { background: var(--color-desk); box-shadow: inset 3px 0 0 var(--color-pen); }
+.gap { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s3) var(--s3); font-size: 14px; color: var(--color-ink-2); }
+.options, .tried { list-style: none; margin: 0; padding: 0 var(--s3) var(--s3); display: flex; flex-direction: column; gap: 2px; }
+.option { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s4); width: 100%; font: inherit; color: var(--color-ink); text-align: left; background: var(--color-clear); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s2) var(--s3); cursor: pointer; }
+.option .name { font-weight: 500; overflow-wrap: anywhere; }
+.option .size { color: var(--color-ink-2); }
+.option .meta { grid-column: 1 / -1; font-size: 14px; color: var(--color-ink-2); }
 .option:hover { background: var(--color-desk); }
 .option:active { transform: translateY(1px); }
 .option:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
 .option[aria-pressed="true"] { border-color: var(--color-ink); }
+.options > .meta { padding: 0 var(--s3); color: var(--color-ink-2); }
 .option-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); padding: var(--s1) var(--s3); }
-.speaker-line { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s3); font-size: 14px; }
+.speaker-line { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s3) var(--s3) var(--s6); font-size: 14px; }
 .speaker { flex: 0 1 320px; min-width: 0; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); }
 .speaker:hover { border-color: var(--color-rule); }
 .speaker:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 1px; }
-.task .acts { display: flex; gap: var(--s2); margin-top: var(--s3); }
-.tried-title { margin-top: var(--s3); }
+.tried-title { margin: 0; padding: 0 var(--s3) var(--s1) var(--s6); font-size: 14px; color: var(--color-ink-2); }
 .said { min-height: 1.5em; margin: var(--s2) 0 0; font-size: 14px; color: var(--color-pen); }
+.models td.can, .models td.used { color: var(--color-ink-2); font-size: 14px; }
+.models td small.note { display: block; margin-top: var(--s1); color: var(--color-ink-2); font-size: 13px; }
+.off-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.off-list li { display: flex; align-items: center; gap: var(--s4); }
+/* get more */
+.find { display: flex; gap: var(--s2); max-width: 560px; }
+#find { flex: 1; min-width: 0; font: inherit; color: var(--color-ink); background: var(--color-desk); border: 1px solid var(--color-clear); border-radius: var(--r-ctl); padding: var(--s2) var(--s3); outline: none; }
+#find:hover { border-color: var(--color-rule); }
+#find:focus-visible { border-color: var(--color-ink); }
+#find::placeholder { color: var(--color-ink-3); }
+.more { list-style: none; margin: var(--s3) 0 0; padding: 0; max-width: 880px; }
+.more .row { position: relative; padding: var(--s3) 0; border-bottom: 1px solid var(--color-rule); }
+.more .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
+.more .name { font-weight: 500; overflow-wrap: anywhere; }
+.more .live { flex: none; font-size: 14px; color: var(--color-ink-2); }
+.more .row[data-state="Progress"] .live { color: var(--color-pen); }
+.more .meta { margin: 2px 0 0; font-size: 14px; color: var(--color-ink-2); }
+.more .bar { display: none; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; }
+.more .row[data-state="Progress"] .bar { display: block; }
+.more .acts { margin-top: var(--s2); flex-direction: row; }
+.more .note { color: var(--color-ink-3); font-size: 14px; padding: var(--s3) 0; }
+.models .act, .off-list .act { white-space: nowrap; }

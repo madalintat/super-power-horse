@@ -3,8 +3,9 @@
 import { HORSE, HORSE_VIEWBOX, STILL, GALLOP } from '../horse.js';
 import { render } from '../markdown.js';
 import { trace } from '../trace.js';
-import { setupRoles } from '../roles.js';
-import { watchNow, drawNow } from '../now.js';
+import { setupBoard, NAME } from '../roles.js';
+import { watchNow, drawRunning as drawInMemory } from '../now.js';
+import { setupMore, afterRestart } from '../more.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -177,19 +178,25 @@ function fitBar(canvas, part) {
   x.restore();
   x.strokeRect(0.5, 4.5, w - 1, h - 9);
 }
-const ROLE = { talk: 'Ask', quick: 'Quick', 'talk-careful': 'Careful', see: 'Pictures' };
 const said = $('.said');
+const tell = e => { said.textContent = String(e); };
 const SAID = { Waiting: 'Getting the voice ready', Speaking: 'Speaking a short sample', Done: '' };
-const roles = setupRoles({
-  list: $('#roles-app'), invoke, Channel,
-  tell: e => { said.textContent = String(e); },
+const board = setupBoard({
+  list: $('#board-app'), invoke, Channel, tell,
   onChange: () => computer(),
   onSaid: ev => { said.textContent = SAID[ev.kind] ?? ev.text; },
 });
+// what a model can do, from the jobs it could be chosen for
+const CAN = { talk: 'Answers', 'talk-spoken': 'Answers', quick: 'Answers', 'talk-careful': 'Answers', see: 'Reads pictures', listen: 'Writes down speech', 'voice-to-voice': 'Hears and answers aloud' };
+const INPUT = { image: 'Reads pictures', audio: 'Hears sound' };
 async function computer() {
   document.body.dataset.view = 'computer';
-  roles.refresh();
-  const [m, models] = await Promise.all([invoke('this_computer'), invoke('models').catch(() => [])]);
+  // Get more shows what is popular the first time This computer opens
+  if (!looked) { looked = true; more.search(null); }
+  const roles = invoke('roles').catch(() => null);
+  board.refresh();
+  const [m, models, r, hidden] = await Promise.all([invoke('this_computer'), invoke('models').catch(() => []), roles, invoke('hidden_models').catch(() => [])]);
+  board.models(models);
   const vram = Math.max(0, ...m.cards.map(c => c.vram));
   const big = (label, n, unit, detail = '') => el('div', {}, el('small', { textContent: label }), el('b', {}, n, el('span', { textContent: unit })), el('p', { textContent: detail }));
   const card = m.cards.find(c => c.vram === vram) ?? m.cards[0];
@@ -207,22 +214,50 @@ async function computer() {
       : part >= 1 ? 'Fits on the graphics card, fast'
       : x.size <= vram + m.ram ? 'Part on the graphics card, the rest in memory, slower'
       : 'Too big for this computer';
-    const roles = x.roles.map(r => ROLE[r]).filter(Boolean);
-    const name = el('td', {}, x.id);
-    if (roles.length) name.append(el('small', { textContent: `Used for ${roles.join(', ')}` }));
+    const can = new Set([
+      ...(r?.roles || []).filter(j => j.choices.some(c => c.id === x.id)).map(j => CAN[j.role]).filter(Boolean),
+      ...x.inputs.map(i => INPUT[i]).filter(Boolean),
+    ]);
+    const used = x.roles.map(j => NAME[j]).filter(Boolean);
     const bar = el('canvas', { ariaHidden: 'true' });
-    return [el('tr', {}, name, el('td', { className: 'n', textContent: `${gb(x.size)} GB` }), el('td', {}, bar), el('td', { className: 'note', textContent: note })), bar, part];
+    const off = el('button', { className: 'act', type: 'button', textContent: 'Remove from list' });
+    // a job uses it: the app would refuse, so the button says which job instead
+    if (used.length) Object.assign(off, { disabled: true, title: `Used for ${used.join(', ')}. Choose another model for that job first.` });
+    off.addEventListener('click', () => listModel(x.id, false, off));
+    const fit = el('td', {}, bar, el('small', { className: 'note', textContent: note }));
+    return [el('tr', {}, el('td', { textContent: x.id }), el('td', { className: 'n', textContent: `${gb(x.size)} GB` }),
+      el('td', { className: 'can', textContent: [...can].join(', ') }), el('td', { className: 'used', textContent: used.join(', ') }), fit, el('td', {}, off)), bar, part];
   });
   const tbody = $('.models tbody');
-  tbody.replaceChildren(...rows.map(r => r[0]));
-  if (!rows.length) tbody.append(el('tr', {}, el('td', { colSpan: 4, className: 'note', textContent: 'The models are listed once the engine is ready.' })));
+  tbody.replaceChildren(...rows.map(x => x[0]));
+  if (!rows.length) tbody.append(el('tr', {}, el('td', { colSpan: 6, className: 'note', textContent: 'The models are listed once the engine is ready.' })));
   rows.forEach(([, bar, part]) => fitBar(bar, part));
+  $('.off-list').hidden = !hidden.length;
+  $('.off-list ul').replaceChildren(...hidden.map(id => {
+    const back = el('button', { className: 'act', type: 'button', textContent: 'Put back' });
+    back.addEventListener('click', () => listModel(id, true, back));
+    return el('li', {}, el('span', { textContent: id }), back);
+  }));
 }
+/* off the list, or back on it: the engine starts again with the change, and the list is read once it is back */
+async function listModel(id, listed, button) {
+  button.disabled = true;
+  try {
+    await invoke('list_model', { id, listed });
+  } catch (e) {
+    button.disabled = false;
+    return tell(e);
+  }
+  said.textContent = listed ? `Putting ${id} back. The engine is starting again with it.` : `Taking ${id} off the list; its files stay. The engine is starting again without it.`;
+  await afterRestart(invoke);
+  await computer();
+}
+const more = setupMore({ list: $('.more'), form: $('.machine .find'), invoke, Channel, onAdded: () => computer() });
+let looked = false;
 $('#computer').addEventListener('click', computer);
 
 /* what is running now, and the memory used and free: pushed by the app as it changes */
 let now = null;
-const tellNow = e => { said.textContent = String(e); };
 function drawMemory() {
   const m = now?.memory;
   const used = (label, u, t) => el('div', {}, el('small', { textContent: label }), el('b', {}, gb(u), el('span', { textContent: `of ${gb(t)} GB used` })), el('p', { textContent: `${gb(Math.max(0, t - u))} GB free` }));
@@ -232,7 +267,8 @@ function drawMemory() {
   $('.mem').replaceChildren(...kids);
 }
 function drawRunning() {
-  drawNow($('#running-app'), $('#missing-app'), now, { invoke, Channel, tell: tellNow });
+  drawInMemory($('#running-app'), now, { invoke, Channel, tell });
+  board.now(now);
   drawMemory();
 }
 drawRunning();
@@ -248,8 +284,10 @@ function drawLine() {
 }
 watchNow(invoke, Channel, n => { now = n; drawRunning(); drawLine(); });
 
-// the keys start in the stack
-let loading = load(undefined, true).finally(() => { loading = null; });
+// the keys start in the stack; opened from the dropdown's Models, on This computer
+const asked = () => { if (location.hash === '#computer') computer(); };
+let loading = load(undefined, true).then(asked).finally(() => { loading = null; });
+window.addEventListener('hashchange', asked);
 // the panel keeps making sheets while this window waits behind others;
 // one load at a time, and never under a question being asked
 window.addEventListener('focus', () => {
