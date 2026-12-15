@@ -39,11 +39,13 @@ const btn = (cls, label, on) => {
 const pct = p => `${Math.round((p || 0) * 100)}%`;
 
 /* a running thing's state as the board says it: [data-state, words] */
+// the jobs that answer through the app, one answering model at a time
+const ANSWERS = new Set(['talk', 'talk-spoken', 'quick', 'talk-careful', 'see']);
 const RUN = { Ready: ['in-memory', 'in memory'], Asleep: ['asleep', 'asleep'], Unloading: ['unloading', 'unloading'], Failed: ['failed', 'could not load'], Starting: ['loading', 'starting'] };
 
 /* fills `list` with the board; `onChange` runs after a choice counts, `onSaid` hears Hear it */
 export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, onSaid = () => {} }) {
-  let data = { roles: [], tried: [] }, rows = [], now = null, open = null, copying = null;
+  let data = { roles: [], tried: [] }, rows = [], now = null, open = null, copying = null, stale = false;
   const ctx = { invoke, Channel, tell };
 
   /* what a model is doing now: the app's live picture, else the engine's list */
@@ -59,19 +61,27 @@ export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, o
     return ['not-loaded', 'not loaded'];
   }
 
-  /* where a choice runs, then whether it fits in what is free right now */
-  function fitsNow(c) {
-    if (now?.running?.some(t => t.kind === 'model' && t.id === c.id && t.state === 'Ready')) return 'In memory now';
+  /* where a choice runs, then whether it fits in what is free right now. For an
+     answering job the app lets the other answering models step off first (the
+     speech model stays), so what they hold counts as free too. */
+  function fitsNow(c, role) {
+    const running = now?.running || [];
+    if (running.some(t => t.kind === 'model' && t.id === c.id && t.state === 'Ready')) return 'In memory now';
     const m = now?.memory;
     if (!m || /too big/i.test(c.fit)) return '';
-    const freeRam = Math.max(0, m.ram_total - m.ram_used);
-    if (m.gpu_total != null && !/processor/i.test(c.fit)) {
-      const freeCard = Math.max(0, m.gpu_total - m.gpu_used);
-      if (c.size <= freeCard) return 'Fits in free graphics memory now';
-      if (c.size <= freeCard + freeRam) return 'Fits now, part in memory';
-      return 'Unload something first';
-    }
-    return c.size <= freeRam ? 'Fits in free memory now' : 'Unload something first';
+    const listen = data.roles.find(r => r.role === 'listen')?.current;
+    const off = ANSWERS.has(role) ? running.filter(t => t.kind === 'model' && t.id !== c.id && t.id !== listen && (t.gpu || t.ram)) : [];
+    const fits = (card, ram) => {
+      if (m.gpu_total != null && !/processor/i.test(c.fit)) {
+        if (c.size <= card) return 'Fits in free graphics memory now';
+        if (c.size <= card + ram) return 'Fits now, part in memory';
+        return '';
+      }
+      return c.size <= ram ? 'Fits in free memory now' : '';
+    };
+    const card = Math.max(0, (m.gpu_total ?? 0) - (m.gpu_used ?? 0)), ram = Math.max(0, m.ram_total - m.ram_used);
+    const sum = k => off.reduce((a, t) => a + t[k], 0);
+    return fits(card, ram) || (off.length && fits(card + sum('gpu'), ram + sum('ram')) && `Fits now, in place of ${off.map(t => short(t.id)).join(' and ')}`) || 'Unload something first';
   }
 
   // refused: the line goes back first, then it says why
@@ -142,7 +152,7 @@ export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, o
       const b = btn('option', null, () => pick(r, c));
       b.dataset.id = c.id;
       b.setAttribute('aria-pressed', String(c.id === r.current));
-      const bits = [c.fit, fitsNow(c)];
+      const bits = [c.fit, fitsNow(c, r.role)];
       if (c.speakers.length > 1) bits.push(`${c.speakers.length} speakers`);
       b.append(el('span', 'name', r.role === 'voice' ? c.folder : c.id), el('span', 'size', size(c.size)), el('span', 'meta', bits.filter(Boolean).join('. ')));
       const item = el('li');
@@ -217,13 +227,27 @@ export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, o
     // "Answers what you type" is always a line; the rest of the missing jobs come after
     for (const m of now?.missing || []) if (!named.has(m.job)) lines.push(extra(m));
     const a = list.contains(document.activeElement) ? document.activeElement : null;
-    const was = a && { role: a.closest('.job')?.dataset.role, option: a.classList.contains('option') ? a.dataset.id : null };
+    const was = a && { role: a.closest('.job')?.dataset.role, option: a.classList.contains('option') ? a.dataset.id : null, sel: extraKey(a) };
     list.replaceChildren(...lines);
+    stale = false;
     const job = list.querySelector(`.job[data-role="${CSS.escape(focus || was?.role || '')}"]`);
     if (!job || (!focus && !was)) return;
-    const option = !focus && was.option && [...job.querySelectorAll('.option')].find(o => o.dataset.id === was.option);
-    (option || job.querySelector('.job-line'))?.focus();
+    const back = !focus && ((was.option && [...job.querySelectorAll('.option')].find(o => o.dataset.id === was.option)) || (was.sel && job.querySelector(was.sel)));
+    (back || job.querySelector('.job-line'))?.focus();
   }
+
+  /* the voice's speaker, Hear it and a tried voice's Use, found again after a redraw */
+  function extraKey(a) {
+    if (a.matches('select.speaker')) return 'select.speaker';
+    if (a.matches('.hear')) return '.hear';
+    const row = a.closest('.option-row');
+    return row ? `.option-row[data-id="${CSS.escape(row.dataset.id)}"] button` : null;
+  }
+  // a picture of the machine waits while the voice's controls are in use: a redraw would close an open list
+  const busyHere = () => !!document.activeElement?.closest?.('.speaker-line, .tried') && list.contains(document.activeElement);
+  list.addEventListener('focusout', e => {
+    if (stale && !(e.relatedTarget && e.relatedTarget.closest?.('.speaker-line, .tried') && list.contains(e.relatedTarget))) setTimeout(() => { if (stale && !busyHere()) draw(); });
+  });
 
   async function refresh(focus) {
     try { data = await invoke('roles') || { roles: [], tried: [] }; } catch (e) { tell(e); }
@@ -245,7 +269,7 @@ export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, o
   return {
     refresh,
     /* the app's live picture: states, what is in use, what is missing, the memory free */
-    now(n) { now = n; draw(); },
+    now(n) { now = n; if (busyHere()) stale = true; else draw(); },
     /* the engine's own list, for states before the first picture */
     models(m) { rows = m; draw(); },
     focus() { list.querySelector('button.job-line')?.focus(); },

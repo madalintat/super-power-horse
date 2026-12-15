@@ -373,6 +373,8 @@ test('Now: the graphics card memory, what fills it, Unload each, and a download 
   assert.equal(await page.locator('.now-strip .seg').getAttribute('title'), 'minicpm5-15b, 1.0 GB');
   const mini = page.locator(`.now-strip .run[data-id="${MINI.id}"]`);
   assert.equal(await mini.locator('.name').innerText(), 'minicpm5-15b');
+  // where its memory is, so it reads against the card's bar
+  assert.equal(await mini.locator('.live').innerText(), '1.0 GB on the card, 8.0 GB in memory');
   assert.match(await mini.locator('.meta').textContent(), /^Ready/);
   const dl = page.locator('.now-strip .run[data-kind="download"]');
   assert.match(await dl.innerText(), /LFM3 1\.7B[\s\S]*48%/);
@@ -487,6 +489,29 @@ test('the voice chooser: voices with their speakers in plain words, and Hear it'
   await page.waitForSelector('.foot .state:text("Ready")');
   await v.locator('.option[data-id="pocket-tts-en"]').click();
   assert.deepEqual((await calls(page, 'use_voice'))[1][1], { id: 'pocket-tts-en', speaker: null });
+});
+
+test('a new picture of the machine never takes the keys from the voice chooser', async () => {
+  const page = await openShelf();
+  await push(page, NOW);
+  await job(page, 'voice').locator('button.job-line').click();
+  for (const sel of ['select.speaker', 'button.hear', '.option-row[data-id="ZONOS3-Mini-Q8_0"] button']) {
+    await job(page, 'voice').locator(sel).focus();
+    await push(page, { ...NOW, memory: { ...MEMORY, ram_used: Math.random() * GB } });
+    await page.waitForTimeout(100);
+    assert.ok(await page.evaluate(s => document.activeElement.matches(s), sel), `${sel} keeps the keys`);
+  }
+  // when the keys leave, the board catches up
+  await push(page, { ...NOW, running: [RUN.mini, { ...RUN.lfm, state: 'Ready', progress: null }] });
+  await job(page, 'talk').locator('button.job-line').focus();
+  await page.waitForSelector('.job[data-role="quick"][data-state="in-memory"]');
+});
+
+test('for answering jobs, the model in memory steps off for the new one: what it frees counts', async () => {
+  const page = await openShelf();
+  await push(page, { ...NOW, running: [{ ...RUN.mini, gpu: 3.5 * GB, ram: 1 * GB }], memory: { ...MEMORY, gpu_used: 3.9 * GB, ram_used: 30 * GB } });
+  await job(page, 'quick').locator('button.job-line').click();
+  assert.match(await job(page, 'quick').locator(`.option[data-id="${LFM.id}"]`).innerText(), /Fits now, in place of minicpm5-15b/);
 });
 
 test('a voice tried on this computer is copied in with one press, its size shown first', async () => {

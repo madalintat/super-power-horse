@@ -397,6 +397,21 @@ fn cannot_hide(
 
 /// Takes a model off the list (`listed` false) or puts it back. Its files
 /// stay where they are; the engine starts again without it, or with it.
+/// Why the engine cannot start again right now: it would cut off an answer, a recording or a download.
+fn not_now(answering: bool, busy: usize, mic: bool) -> Option<&'static str> {
+    if answering {
+        Some("Wait for the answer to end: the engine starts again for this.")
+    } else if mic {
+        Some("Wait until it stops listening: the engine starts again for this.")
+    } else if busy > 0 {
+        Some("Wait for what it is doing to end: the engine starts again for this.")
+    } else {
+        None
+    }
+}
+
+/// Takes a model off the list (`listed` false) or puts it back. Its files
+/// stay where they are; the engine starts again without it, or with it.
 #[tauri::command]
 pub fn list_model(id: String, listed: bool, state: State<'_, Shared>) -> Result<(), String> {
     if listed {
@@ -411,9 +426,20 @@ pub fn list_model(id: String, listed: bool, state: State<'_, Shared>) -> Result<
             return Err(why);
         }
     }
+    if let Some(why) = not_now(
+        state.answering.lock().unwrap().is_some(),
+        state.busy.load(Ordering::SeqCst),
+        state.recorder.lock().unwrap().is_some(),
+    ) {
+        return Err(why.into());
+    }
     config::list(&id, listed)?;
     if let Some(tx) = state.engine.lock().unwrap().as_ref() {
-        let _ = tx.send(Msg::Restart);
+        let _ = tx.send(Msg::Restart(if listed {
+            format!("Putting {id} back")
+        } else {
+            format!("Taking {id} off the list")
+        }));
     }
     Ok(())
 }
@@ -544,7 +570,7 @@ fn fetch_then_restart(
                 // only a model the engine runs needs it started again (that stops what it is doing)
                 if restart {
                     if let Some(tx) = shared.engine.lock().unwrap().as_ref() {
-                        let _ = tx.send(Msg::Restart);
+                        let _ = tx.send(Msg::Restart(crate::app::ADDING.into()));
                     }
                 }
             }
@@ -693,7 +719,7 @@ pub fn use_folder(path: String, state: State<'_, Shared>) -> Result<(), String> 
     config::use_models_dir(dir)?;
     state.shelf.room.lock().unwrap().2 = dir.to_path_buf();
     if let Some(tx) = state.engine.lock().unwrap().as_ref() {
-        let _ = tx.send(Msg::Restart);
+        let _ = tx.send(Msg::Restart(crate::app::ADDING.into()));
     }
     Ok(())
 }
@@ -740,5 +766,23 @@ mod tests {
             "huge is the only model left."
         );
         assert_eq!(cannot_hide("huge", &aliases, 3), None);
+    }
+
+    #[test]
+    fn the_list_never_changes_under_an_answer_a_recording_or_a_download() {
+        let wait = |answering, busy, mic| not_now(answering, busy, mic);
+        assert_eq!(wait(false, 0, false), None);
+        assert_eq!(
+            wait(true, 1, false).unwrap(),
+            "Wait for the answer to end: the engine starts again for this."
+        );
+        assert_eq!(
+            wait(false, 0, true).unwrap(),
+            "Wait until it stops listening: the engine starts again for this."
+        );
+        assert_eq!(
+            wait(false, 1, false).unwrap(),
+            "Wait for what it is doing to end: the engine starts again for this."
+        );
     }
 }

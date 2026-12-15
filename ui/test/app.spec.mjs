@@ -228,21 +228,51 @@ test('This computer: the card, memory, processor, and every model on disk with i
   assert.ok(await page.locator('.sheet').isVisible());
 });
 
-test('a model comes off the list with its files kept, and can be put back', async () => {
-  const page = await open({ replies: { hidden_models: [] } });
+test('a model comes off the list with its files kept, once the engine has started again, and can be put back', async () => {
+  const page = await open({ replies: { hidden_models: [], status: { kind: 'Ready' } } });
   await page.click('#computer');
   await page.waitForSelector('.models tbody tr');
   assert.match(await page.locator('.machine').innerText(), /Its files stay/);
-  await page.evaluate(() => { window.__replies = { hidden_models: ['Huge-400B'] }; });
-  await page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")').click();
+  await page.evaluate(() => { window.__replies = { hidden_models: ['Huge-400B'], status: { kind: 'Starting', text: 'Taking Huge-400B off the list' } }; });
+  const before = (await calls(page, 'models')).length;
+  const remove = page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")');
+  await remove.click();
   assert.deepEqual((await calls(page, 'list_model'))[0][1], { id: 'Huge-400B', listed: false });
+  // the list is read again only when the engine is back; until then the button waits
+  assert.ok(await remove.isDisabled(), 'no second press while it starts again');
+  await page.waitForTimeout(700);
+  assert.equal((await calls(page, 'models')).length, before, 'not read under the restart');
+  await page.evaluate(() => { window.__replies = { ...window.__replies, status: { kind: 'Ready' } }; });
   await page.waitForSelector('.off-list li:has-text("Huge-400B")');
   await page.locator('.off-list button:text("Put back")').click();
   assert.deepEqual((await calls(page, 'list_model'))[1][1], { id: 'Huge-400B', listed: true });
-  // refused: it says why, in the page
-  await page.evaluate(() => { window.__replies = { list_model: { error: 'MiniCPM5-15B-A2.5B-Q4_K_M is used for answering what you type. Choose another model for it first.' } }; });
-  await page.locator('.models tr:has-text("MiniCPM5") button:text("Remove from list")').click();
-  await page.waitForSelector('.said:text("Choose another model for it first.")');
+  // refused: it says why, in the page, and the button comes back
+  await page.evaluate(() => { window.__replies = { list_model: { error: 'Wait for the answer to end: the engine starts again for this.' }, status: { kind: 'Ready' } }; });
+  await page.waitForSelector('.models tr:has-text("Huge-400B") button:text("Remove from list"):not([disabled])');
+  await page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")').click();
+  await page.waitForSelector('.said:text("Wait for the answer to end")');
+  assert.ok(!(await page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")').isDisabled()));
+});
+
+test('a model a job uses cannot be removed, and says which job', async () => {
+  const page = await open();
+  await page.click('#computer');
+  await page.waitForSelector('.models tbody tr');
+  const used = page.locator('.models tr:has-text("MiniCPM5") button:text("Remove from list")');
+  assert.ok(await used.isDisabled());
+  assert.equal(await used.getAttribute('title'), 'Used for Answers what you type. Choose another model for that job first.');
+  assert.ok(!(await page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")').isDisabled()));
+});
+
+test('Get more shows what is popular as soon as This computer opens, once', async () => {
+  const page = await open({ replies: MORE });
+  await page.click('#computer');
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"]');
+  assert.deepEqual((await calls(page, 'search')).map(c => c[1]), [{ query: null }]);
+  await page.locator('.stack [role="option"]').first().click();
+  await page.click('#computer');
+  await page.waitForTimeout(200);
+  assert.equal((await calls(page, 'search')).length, 1);
 });
 
 test('This computer has the same board: change a job, hear a voice', async () => {

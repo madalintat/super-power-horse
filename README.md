@@ -236,8 +236,8 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 310 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 120 tests in a real browser
+cargo test --workspace                          # 311 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 124 tests in a real browser
 (cd ui/test && SHOTS_TO_DOCS=1 npm test)        # the same, refreshing the screenshots in docs/design/screens (else they go to ui/test/shots)
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit

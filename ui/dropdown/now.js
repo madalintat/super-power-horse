@@ -61,8 +61,10 @@ export function drawRunning(list, now, ctx) {
     li.dataset.state = t.state;
     li.dataset.id = t.id;
     const model = t.kind === 'model';
+    // where its memory is, so it reads against the card's bar
+    const where = [t.gpu && `${mb(t.gpu)} on the card`, t.ram && `${mb(t.ram)} in memory`].filter(Boolean).join(', ');
     const live = t.progress != null ? pct(t.progress)
-      : model && t.state === 'Ready' ? (t.gpu + t.ram ? mb(t.gpu + t.ram) : 'in memory')
+      : model && t.state === 'Ready' ? where || 'in memory'
       : t.state === 'Ready' ? 'ready' : t.state.toLowerCase();
     li.append(el('span', 'name', model ? short(t.id) : t.name), el('span', 'live', live));
     li.title = `${model ? t.id : t.name}: ${t.text}`;

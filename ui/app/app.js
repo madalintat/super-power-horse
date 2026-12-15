@@ -5,7 +5,7 @@ import { render } from '../markdown.js';
 import { trace } from '../trace.js';
 import { setupBoard, NAME } from '../roles.js';
 import { watchNow, drawRunning as drawInMemory } from '../now.js';
-import { setupMore } from '../more.js';
+import { setupMore, afterRestart } from '../more.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -183,6 +183,8 @@ const CAN = { talk: 'Answers', 'talk-spoken': 'Answers', quick: 'Answers', 'talk
 const INPUT = { image: 'Reads pictures', audio: 'Hears sound' };
 async function computer() {
   document.body.dataset.view = 'computer';
+  // Get more shows what is popular the first time This computer opens
+  if (!looked) { looked = true; more.search(null); }
   const roles = invoke('roles').catch(() => null);
   board.refresh();
   const [m, models, r, hidden] = await Promise.all([invoke('this_computer'), invoke('models').catch(() => []), roles, invoke('hidden_models').catch(() => [])]);
@@ -211,7 +213,9 @@ async function computer() {
     const used = x.roles.map(j => NAME[j]).filter(Boolean);
     const bar = el('canvas', { ariaHidden: 'true' });
     const off = el('button', { className: 'act', type: 'button', textContent: 'Remove from list' });
-    off.addEventListener('click', () => listModel(x.id, false));
+    // a job uses it: the app would refuse, so the button says which job instead
+    if (used.length) Object.assign(off, { disabled: true, title: `Used for ${used.join(', ')}. Choose another model for that job first.` });
+    off.addEventListener('click', () => listModel(x.id, false, off));
     const fit = el('td', {}, bar, el('small', { className: 'note', textContent: note }));
     return [el('tr', {}, el('td', { textContent: x.id }), el('td', { className: 'n', textContent: `${gb(x.size)} GB` }),
       el('td', { className: 'can', textContent: [...can].join(', ') }), el('td', { className: 'used', textContent: used.join(', ') }), fit, el('td', {}, off)), bar, part];
@@ -223,18 +227,25 @@ async function computer() {
   $('.off-list').hidden = !hidden.length;
   $('.off-list ul').replaceChildren(...hidden.map(id => {
     const back = el('button', { className: 'act', type: 'button', textContent: 'Put back' });
-    back.addEventListener('click', () => listModel(id, true));
+    back.addEventListener('click', () => listModel(id, true, back));
     return el('li', {}, el('span', { textContent: id }), back);
   }));
 }
-/* off the list, or back on it: the engine starts again with the change */
-function listModel(id, listed) {
-  invoke('list_model', { id, listed }).then(() => {
-    said.textContent = listed ? `${id} is back on the list. The engine is starting again with it.` : `${id} is off the list; its files stay. The engine is starting again without it.`;
-    return computer();
-  }, tell);
+/* off the list, or back on it: the engine starts again with the change, and the list is read once it is back */
+async function listModel(id, listed, button) {
+  button.disabled = true;
+  try {
+    await invoke('list_model', { id, listed });
+  } catch (e) {
+    button.disabled = false;
+    return tell(e);
+  }
+  said.textContent = listed ? `Putting ${id} back. The engine is starting again with it.` : `Taking ${id} off the list; its files stay. The engine is starting again without it.`;
+  await afterRestart(invoke);
+  await computer();
 }
-setupMore({ list: $('.more'), form: $('.machine .find'), invoke, Channel, onAdded: () => computer() });
+const more = setupMore({ list: $('.more'), form: $('.machine .find'), invoke, Channel, onAdded: () => computer() });
+let looked = false;
 $('#computer').addEventListener('click', computer);
 
 /* what is running now, and the memory used and free: pushed by the app as it changes */
