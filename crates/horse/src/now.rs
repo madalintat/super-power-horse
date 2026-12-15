@@ -178,7 +178,7 @@ pub fn start(app: AppHandle) {
                 .unwrap()
                 .as_ref()
                 .map(|(_, m)| m.clone());
-            let (line, running) = status::picture(&status::Seen {
+            let seen = status::Seen {
                 engine: &engine,
                 facts: &facts,
                 mic: shared.recorder.lock().unwrap().is_some(),
@@ -186,7 +186,9 @@ pub fn start(app: AppHandle) {
                 roles: &roles,
                 now: Instant::now(),
                 answering: answering.as_deref(),
-            });
+            };
+            let (line, running) = status::picture(&seen);
+            let using = status::using(&seen);
             // ticking on while anything is under way, or something shown will end by the clock
             busy = line.level == "work"
                 || running.iter().any(|t| {
@@ -207,6 +209,7 @@ pub fn start(app: AppHandle) {
                 running,
                 missing: if ready { missing_now.clone() } else { vec![] },
                 memory,
+                using,
             };
             let mut last = LAST.lock().unwrap();
             if last.as_ref() == Some(&now) {

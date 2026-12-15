@@ -371,6 +371,85 @@ pub fn use_for(role: String, id: String, state: State<'_, Shared>) -> Result<(),
     Ok(())
 }
 
+/// Why model `id` cannot come off the list: a job uses it, or it is the last one.
+fn cannot_hide(
+    id: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+    count: usize,
+) -> Option<String> {
+    if let Some((role, _)) = aliases.iter().find(|(_, m)| *m == id) {
+        let job = match role.as_str() {
+            "talk" => "answering what you type",
+            "talk-spoken" => "answering when you talk",
+            "quick" => "quick answers",
+            "talk-careful" => "careful answers",
+            "see" => "reading pictures",
+            "listen" => "writing down speech",
+            "voice-to-voice" => "hearing and answering aloud",
+            r => r,
+        };
+        return Some(format!(
+            "{id} is used for {job}. Choose another model for it first."
+        ));
+    }
+    (count <= 1).then(|| format!("{id} is the only model left."))
+}
+
+/// Takes a model off the list (`listed` false) or puts it back. Its files
+/// stay where they are; the engine starts again without it, or with it.
+/// Why the engine cannot start again right now: it would cut off an answer, a recording or a download.
+fn not_now(answering: bool, busy: usize, mic: bool) -> Option<&'static str> {
+    if answering {
+        Some("Wait for the answer to end: the engine starts again for this.")
+    } else if mic {
+        Some("Wait until it stops listening: the engine starts again for this.")
+    } else if busy > 0 {
+        Some("Wait for what it is doing to end: the engine starts again for this.")
+    } else {
+        None
+    }
+}
+
+/// Takes a model off the list (`listed` false) or puts it back. Its files
+/// stay where they are; the engine starts again without it, or with it.
+#[tauri::command]
+pub fn list_model(id: String, listed: bool, state: State<'_, Shared>) -> Result<(), String> {
+    if listed {
+        if !config::load_or_create()?.hidden.contains(&id) {
+            return Err(format!("{id} is not off the list."));
+        }
+    } else {
+        known(&state, &id)?;
+        let aliases = state.shelf.routes().read().unwrap().aliases.clone();
+        let count = state.shelf.local.lock().unwrap().len();
+        if let Some(why) = cannot_hide(&id, &aliases, count) {
+            return Err(why);
+        }
+    }
+    if let Some(why) = not_now(
+        state.answering.lock().unwrap().is_some(),
+        state.busy.load(Ordering::SeqCst),
+        state.recorder.lock().unwrap().is_some(),
+    ) {
+        return Err(why.into());
+    }
+    config::list(&id, listed)?;
+    if let Some(tx) = state.engine.lock().unwrap().as_ref() {
+        let _ = tx.send(Msg::Restart(if listed {
+            format!("Putting {id} back")
+        } else {
+            format!("Taking {id} off the list")
+        }));
+    }
+    Ok(())
+}
+
+/// The models taken off the list, to put back.
+#[tauri::command]
+pub fn hidden_models() -> Result<Vec<String>, String> {
+    Ok(config::load_or_create()?.hidden)
+}
+
 /// Speak's voice from now on, with one of its speakers; Speak, Talk and the address use it at once.
 #[tauri::command]
 pub fn use_voice(
@@ -491,7 +570,7 @@ fn fetch_then_restart(
                 // only a model the engine runs needs it started again (that stops what it is doing)
                 if restart {
                     if let Some(tx) = shared.engine.lock().unwrap().as_ref() {
-                        let _ = tx.send(Msg::Restart);
+                        let _ = tx.send(Msg::Restart(crate::app::ADDING.into()));
                     }
                 }
             }
@@ -640,7 +719,7 @@ pub fn use_folder(path: String, state: State<'_, Shared>) -> Result<(), String> 
     config::use_models_dir(dir)?;
     state.shelf.room.lock().unwrap().2 = dir.to_path_buf();
     if let Some(tx) = state.engine.lock().unwrap().as_ref() {
-        let _ = tx.send(Msg::Restart);
+        let _ = tx.send(Msg::Restart(crate::app::ADDING.into()));
     }
     Ok(())
 }
@@ -668,5 +747,42 @@ pub fn get_pack(which: String, on: Channel<Fetch>, app: AppHandle) -> Result<(),
 pub fn stop_download(state: State<'_, Shared>) {
     if let Some(s) = state.shelf.downloading.lock().unwrap().as_ref() {
         s.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_a_job_uses_or_the_last_one_stays_on_the_list() {
+        let aliases = std::collections::BTreeMap::from([("see".to_string(), "qwen".to_string())]);
+        assert_eq!(
+            cannot_hide("qwen", &aliases, 3).unwrap(),
+            "qwen is used for reading pictures. Choose another model for it first."
+        );
+        assert_eq!(
+            cannot_hide("huge", &aliases, 1).unwrap(),
+            "huge is the only model left."
+        );
+        assert_eq!(cannot_hide("huge", &aliases, 3), None);
+    }
+
+    #[test]
+    fn the_list_never_changes_under_an_answer_a_recording_or_a_download() {
+        let wait = |answering, busy, mic| not_now(answering, busy, mic);
+        assert_eq!(wait(false, 0, false), None);
+        assert_eq!(
+            wait(true, 1, false).unwrap(),
+            "Wait for the answer to end: the engine starts again for this."
+        );
+        assert_eq!(
+            wait(false, 0, true).unwrap(),
+            "Wait until it stops listening: the engine starts again for this."
+        );
+        assert_eq!(
+            wait(false, 1, false).unwrap(),
+            "Wait for what it is doing to end: the engine starts again for this."
+        );
     }
 }

@@ -464,6 +464,54 @@ pub struct Now {
     pub running: Vec<Thing>,
     pub missing: Vec<Missing>,
     pub memory: Option<MachineMemory>,
+    /// The jobs being done right now, for the Models board to light up.
+    pub using: Vec<Using>,
+}
+
+/// A job (a role: talk, listen, voice...) being done right now, and what it is doing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Using {
+    pub role: String,
+    /// answering, listening, reading aloud
+    pub doing: &'static str,
+}
+
+/// The jobs in use now: the model answering (by the first job that names it,
+/// typed questions first), the microphone, and the voice.
+pub fn using(seen: &Seen) -> Vec<Using> {
+    const ASKED: &[&str] = &[
+        "talk",
+        "talk-spoken",
+        "voice-to-voice",
+        "quick",
+        "talk-careful",
+        "see",
+    ];
+    let mut out = vec![];
+    if let Some(id) = seen.answering {
+        if let Some(r) = ASKED
+            .iter()
+            .find(|r| seen.roles.get(**r).is_some_and(|m| m == id))
+        {
+            out.push(Using {
+                role: r.to_string(),
+                doing: "answering",
+            });
+        }
+    }
+    if seen.mic {
+        out.push(Using {
+            role: "listen".into(),
+            doing: "listening",
+        });
+    }
+    if seen.speaking {
+        out.push(Using {
+            role: "voice".into(),
+            doing: "reading aloud",
+        });
+    }
+    out
 }
 
 /// Everything the picture is made from, at one moment.
@@ -1252,6 +1300,51 @@ mod tests {
             now,
             answering: None,
         }
+    }
+
+    #[test]
+    fn the_job_in_use_is_the_one_answering_listening_or_reading_aloud() {
+        let f = Facts::default();
+        let roles = BTreeMap::from([
+            ("talk".to_string(), "m".to_string()),
+            ("quick".to_string(), "m".to_string()),
+            ("talk-spoken".to_string(), "s".to_string()),
+            ("voice-to-voice".to_string(), "v".to_string()),
+        ]);
+        let now = Instant::now();
+        let at = |answering, mic, speaking| {
+            using(&Seen {
+                answering,
+                mic,
+                speaking,
+                ..seen(&f, &roles, now)
+            })
+        };
+        let u = |role: &str, doing: &'static str| Using {
+            role: role.into(),
+            doing,
+        };
+        assert_eq!(at(None, false, false), vec![]);
+        // two jobs on one model: the one asked is the typed one
+        assert_eq!(at(Some("m"), false, false), vec![u("talk", "answering")]);
+        assert_eq!(
+            at(Some("s"), false, false),
+            vec![u("talk-spoken", "answering")]
+        );
+        assert_eq!(
+            at(Some("v"), false, false),
+            vec![u("voice-to-voice", "answering")]
+        );
+        assert_eq!(
+            at(Some("m"), true, true),
+            vec![
+                u("talk", "answering"),
+                u("listen", "listening"),
+                u("voice", "reading aloud")
+            ]
+        );
+        // a model no job names: nothing to light up
+        assert_eq!(at(Some("other"), false, false), vec![]);
     }
 
     fn board_with(f: impl FnOnce(&Board)) -> Facts {
