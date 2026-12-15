@@ -37,6 +37,14 @@ body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-
 .aloud[hidden] { display: none; }
 .aloud svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .aloud[aria-pressed="true"] { color: var(--color-pen); }
+/* under each answer, which model wrote it; under a picture, what was made of the words */
+.by { margin: var(--s2) 0 0; font-size: 13px; color: var(--color-ink-3); }
+.by:empty { display: none; }
+/* why something failed, on the card itself */
+:is(.answer, .a) .why { color: var(--color-ink-2); }
+/* a question waiting for the picture being drawn */
+.later { margin: var(--s3) 0 0; white-space: pre-wrap; color: var(--color-ink-3); }
+.later[hidden] { display: none; }
 .newest { display: none; position: sticky; bottom: 0; margin: var(--s3) 0 0 auto; background: var(--color-paper); }
 .card[data-behind] .newest { display: block; }
 .ask { padding: var(--s3) var(--s4) var(--s4); }
@@ -70,6 +78,16 @@ svg.work path { stroke: var(--color-pen); }
 .stop { display: none; }
 .card[data-state="asking"] .stop { display: inline-block; }
 .card[data-state="asking"] .picks { visibility: hidden; }
+/* the guess: what Enter does with the words, when not the choice made; a click or Tab flips it */
+.guess {
+  flex: none; font: inherit; font-size: 13px; color: var(--color-ink-2); background: var(--color-clear);
+  border: 1px solid var(--color-rule); border-radius: var(--r-ctl); padding: var(--s1) var(--s2); cursor: pointer;
+}
+.guess[hidden] { display: none; }
+.guess:hover { color: var(--color-ink); background: var(--color-desk); }
+.guess:active { transform: translateY(1px); }
+.guess:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
+.guess[aria-pressed="true"] { color: var(--color-ink); border-color: var(--color-ink); }
 /* Talk: the microphone in the box; pen blue while the machine listens or speaks */
 .mic {
   flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;

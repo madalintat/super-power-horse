@@ -55,6 +55,7 @@ async function open(script) {
         return null;
       }
       if (cmd === 'ask') {
+        if (window.__replies?.ask?.error) throw window.__replies.ask.error;
         window.__ch.voice = args.voice;
         s.pieces.forEach((p, i) => setTimeout(() => args.on.onmessage(p), 60 * (i + 1)));
         return s.model ?? 'minicpm5-15b-a2.5b';
@@ -1045,7 +1046,7 @@ test('Enter while it speaks stops the voice and listens, never asking what was h
   assert.equal(await records(page), 2);
 });
 
-test('in Draw, the words said are the picture: it draws, with no voice and no listening after', async () => {
+test('in Draw, the words said are the picture: it draws, with no voice, and listens on while it draws', async () => {
   const page = await talking(READY, 'Draw');
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
   await heard(page, 'a lighthouse on a cliff at dusk');
@@ -1053,14 +1054,16 @@ test('in Draw, the words said are the picture: it draws, with no voice and no li
   assert.equal((await calls(page, 'draw'))[0][1].prompt, 'a lighthouse on a cliff at dusk');
   assert.equal((await calls(page, 'ask')).length, 0);
   assert.equal(await page.getAttribute('.card', 'data-state'), 'drawing');
-  assert.equal(await page.locator('.foot .state').innerText(), 'Drawing');
+  // the conversation goes on: the next question is listened for while it draws
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
   assert.equal(await page.locator('.asked').innerText(), 'a lighthouse on a cliff at dusk');
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 3, total: 8 }));
   assert.ok(await page.locator('.asked').isVisible() && await page.evaluate(() => document.querySelector('.sheet').scrollTop) === 0, 'the description stays in sight');
   await page.screenshot({ path: `${SHOTS}/dropdown-draw-by-voice.png` });
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Failed', text: 'Stopped.' }));
   await page.waitForTimeout(300);
-  assert.equal(await records(page), 1);
+  assert.equal(await records(page), 2, 'one turn listening, not one more per picture');
 });
 
 /* hands-free: a spoken conversation goes on like a call until it goes quiet, or you type, stop or start anew */
@@ -1715,4 +1718,173 @@ test('while an answer is written, the engine changing waits in one retry, not on
   });
   for (const t of ['a', 'b', 'c', 'd']) await push(page, { engine: { kind: 'Starting', text: t } });
   assert.equal(await page.evaluate(() => window.__retries), 1);
+});
+
+/* one conversation across Ask, Draw and the voice */
+const DONE_PIC = (page, path = '/p/horse.png') => page.evaluate(([p, x]) => window.__ch.draw.onmessage({ kind: 'Done', path: x, image: p }), [ONE_PX, path]);
+const ONE_PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const asks = page => calls(page, 'ask');
+
+test('the owner\'s timeline: drawn by voice, asked about it while it draws, answered after with the picture, and the next turn goes on in the same conversation', async () => {
+  const page = await talking({ ...READY, model: 'gemma-4-e2b', pieces: [...words('A brown horse in a field.'), { kind: 'Done' }] }, 'Draw');
+  await heard(page, 'Draw me a picture of a horse.');
+  await page.waitForFunction(() => window.__ch.draw);
+  const [[, d]] = await calls(page, 'draw');
+  assert.equal(d.prompt, 'a horse');
+  assert.equal(d.asked, 'Draw me a picture of a horse.');
+  assert.equal(d.fresh, true, 'the first thing in a conversation starts it');
+  assert.equal(await page.locator('.asked').innerText(), 'Draw me a picture of a horse.', 'what was heard is on the card');
+  assert.equal(await page.locator('.turn:not(.was) .by').innerText(), 'Drawing: a horse', 'it says what it did');
+  // the conversation goes on: it listens while it draws
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 3, total: 8 }));
+  await heard(page, 'What do you think about this first picture?');
+  await page.waitForTimeout(150);
+  assert.equal((await asks(page)).length, 0, 'not dropped, not asked over the drawing: it waits');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Drawing');
+  assert.equal(await page.locator('.foot .detail').innerText(), "I'll answer when the picture is done");
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 4, total: 8 }));
+  assert.equal(await page.locator('.foot .detail').innerText(), "I'll answer when the picture is done", 'the steps do not hide it');
+  assert.equal(await page.locator('.turn .later').innerText(), 'What do you think about this first picture?');
+  assert.equal(await records(page), 2, 'one question waiting: it stops listening until it is answered');
+  await DONE_PIC(page);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+  const [[, a]] = await asks(page);
+  assert.equal(a.picture, true, 'sent with the picture');
+  assert.equal(a.speak, true);
+  assert.deepEqual(a.messages, [['user', 'Draw me a picture of a horse.'], ['assistant', a.messages[1][1]], ['user', 'What do you think about this first picture?']]);
+  assert.equal(await page.locator('.past .picture img').count(), 1, 'the picture stays above the answer');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal(await page.locator('.turn:not(.was) .by').innerText(), 'Answered by gemma-4-e2b');
+  await voiceSays(page, { kind: 'Speaking' });
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length >= 3);
+  await heard(page, 'Yeah.');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
+  const second = (await asks(page))[1][1];
+  assert.equal(second.messages.length, 5, 'the same conversation, with its context');
+  assert.equal(second.picture, false, '"Yeah." is not about the picture');
+  assert.equal(await page.locator('.pick[aria-pressed="true"]').textContent(), 'Ask', 'a question asked in Draw moved the choice to Ask');
+});
+
+test('a typed question while a picture is drawn is answered once it is done', async () => {
+  const page = await drawing('a lighthouse');
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'Why are lighthouses striped?');
+  await page.press('#q', 'Enter');
+  await page.waitForTimeout(150);
+  assert.equal((await asks(page)).length, 0);
+  assert.equal(await page.inputValue('#q'), '', 'taken, not ignored');
+  assert.equal(await page.locator('.foot .detail').innerText(), "I'll answer when the picture is done");
+  await DONE_PIC(page);
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+  const [[, a]] = await asks(page);
+  assert.equal(a.speak, false);
+  assert.equal(a.messages.at(-1)[1], 'Why are lighthouses striped?');
+  assert.equal(a.messages.length, 3, 'the picture is part of the conversation');
+});
+
+test('a question after a failed picture is still answered, and the failure is on the card', async () => {
+  const page = await drawing('a lighthouse');
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'Still there?');
+  await page.press('#q', 'Enter');
+  await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Failed', text: 'The graphics card is too full to draw right now.' }));
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+  assert.match(await page.locator('.past .turn').last().innerText(), /The graphics card is too full/);
+});
+
+test('with no model that reads pictures, a question about the picture says so on the card and the footer', async () => {
+  const no = 'No model here reads pictures, so I cannot look at it. Choose one for Reads pictures in Models.';
+  const page = await drawing('a horse');
+  await DONE_PIC(page);
+  await page.waitForSelector('.card[data-state="drawn"]');
+  await page.evaluate(n => { window.__replies = { ask: { error: n } }; }, no);
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'Describe it');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.card[data-state="answered"]');
+  assert.equal((await asks(page))[0][1].picture, true);
+  assert.equal(await page.locator('.answer').innerText(), no);
+  assert.equal(await page.locator('.foot .detail').innerText(), no);
+});
+
+test('the guess: "draw me…" typed in Ask shows Draw it, Enter draws; Tab flips it back to Ask', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  assert.ok(!(await page.locator('#guess').isVisible()), 'nothing to say for a plain question');
+  await page.fill('#q', 'Draw me a picture of a horse');
+  assert.equal(await page.locator('#guess').innerText(), 'Draw it');
+  await page.press('#q', 'Tab');
+  assert.equal(await page.locator('#guess').innerText(), 'Ask it');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'Tab stays in the box');
+  await page.click('#guess');
+  assert.equal(await page.locator('#guess').innerText(), 'Draw it');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__ch.draw);
+  assert.equal((await calls(page, 'draw'))[0][1].prompt, 'a horse');
+  assert.ok(!(await page.locator('#guess').isVisible()));
+  await page.close();
+  const p2 = await open({ ...READY, pieces: [...words('Hm.'), { kind: 'Done' }] });
+  await p2.waitForSelector('.foot .state:text("Ready")');
+  await p2.fill('#q', 'paint a sunset over the sea');
+  await p2.press('#q', 'Tab');
+  await p2.press('#q', 'Enter');
+  await p2.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+  assert.equal((await calls(p2, 'draw')).length, 0, 'flipped to Ask: asked');
+  // in Draw, a question is guessed as Ask
+  await p2.click('.pick:text("Draw")');
+  await p2.fill('#q', 'what is in it?');
+  assert.equal(await p2.locator('#guess').innerText(), 'Ask it');
+});
+
+test('the guess by voice: draw says what it did, read this aloud reads, the rest is asked', async () => {
+  const page = await spoken();
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await heard(page, 'Read this aloud.');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'say'));
+  assert.deepEqual((await calls(page, 'say'))[0][1].text, 'Paris.', 'the last answer, read');
+  assert.equal((await asks(page)).length, 1);
+  await page.close();
+  const p2 = await talking(PARIS);
+  await heard(p2, 'Can you paint me a picture of a red barn?');
+  await p2.waitForFunction(() => window.__ch.draw);
+  assert.equal((await calls(p2, 'draw'))[0][1].prompt, 'a red barn');
+  assert.equal(await p2.locator('.turn:not(.was) .by').innerText(), 'Drawing: a red barn');
+});
+
+test('noise taken for words is not asked: Didn\'t catch that, and it listens again once', async () => {
+  const page = await spoken();
+  await voiceSays(page, { kind: 'Done' });
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Failed', text: "Didn't catch that." }));
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 3);
+  assert.equal(await page.locator('.foot .detail').innerText(), "Didn't catch that. Say it again");
+  // right after the answer, words the speech model was not sure were speech are not asked either
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Done', text: "He'd actually had the contacts I had with me on.", sure: 0.55 }));
+  await page.waitForTimeout(200);
+  assert.equal((await asks(page)).length, 1, 'only the first question');
+  assert.equal(await page.locator('.foot .state').innerText(), "Didn't catch that");
+  assert.equal(await records(page), 3, 'twice not caught: the microphone goes off');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), null);
+});
+
+test('a question pressed for is asked even when the speech model was unsure', async () => {
+  const page = await talking(PARIS);
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Done', text: 'What is the capital of France?', sure: 0.55 }));
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
+});
+
+test('each answer says on the sheet which model wrote it, and keeps it when it moves up', async () => {
+  const page = await open({ ...READY, model: 'lfm3-1.7b', pieces: [...words('Hi.'), { kind: 'Done' }] });
+  for (const q of ['one', 'two']) {
+    await page.fill('#q', q);
+    await page.press('#q', 'Enter');
+    await page.waitForFunction(n => window.__calls.filter(c => c[0] === 'ask').length === n && document.querySelector('.card').dataset.state === 'answered', q === 'one' ? 1 : 2);
+  }
+  assert.equal(await page.locator('.turn:not(.was) .by').innerText(), 'Answered by lfm3-1.7b');
+  assert.equal(await page.locator('.past .by').innerText(), 'Answered by lfm3-1.7b');
 });
