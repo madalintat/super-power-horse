@@ -37,12 +37,26 @@ fn state_from(s: &serde_json::Value) -> Option<ModelState> {
     let failed = s["failed"].as_bool() == Some(true) || code != 0;
     Some(match value {
         "loaded" => ModelState::Loaded,
-        "loading" => ModelState::Loading(s["progress"]["value"].as_f64().unwrap_or(0.0) as f32),
+        "loading" => ModelState::Loading(loading_progress(&s["progress"])),
         "sleeping" => ModelState::Sleeping,
         "unloaded" if failed => ModelState::Failed(format!("It stopped, exit code {code}.")),
         "unloaded" => ModelState::Unloaded,
         _ => return None,
     })
+}
+
+/// How far a load is, 0 to 1, over all its stages: the router counts each stage
+/// (the model, then its picture or sound part) from 0 again.
+pub fn loading_progress(p: &serde_json::Value) -> f32 {
+    let value = p["value"].as_f64().unwrap_or(0.0) as f32;
+    let stages = p["stages"].as_array().map_or(0, |s| s.len());
+    let at = p["stages"]
+        .as_array()
+        .and_then(|s| s.iter().position(|x| x == &p["current"]));
+    match at {
+        Some(i) if stages > 1 => (i as f32 + value) / stages as f32,
+        _ => value,
+    }
 }
 
 /// Every model in the router's `/models` list, with its state.
@@ -707,6 +721,7 @@ fn say(state: &str, detail: &str, level: &'static str) -> Line {
 /// The one line: the most important thing the machine is doing.
 fn line(seen: &Seen, running: &[Thing]) -> Line {
     match seen.engine {
+        Engine::Starting(t) if t == "Getting ready" => return say(t, "", "work"),
         Engine::Starting(t) => return say("Getting ready", t, "work"),
         Engine::Failed(t) => return say("Could not start", t, "fail"),
         Engine::Ready => {}
@@ -1023,6 +1038,38 @@ mod tests {
         let fine = r#"data: {"model":"m","event":"status_change","data":{"status":"unloaded","exit_code":0}}"#;
         assert_eq!(parse_event(fine).unwrap().1, ModelState::Unloaded);
         assert_eq!(parse_event(": keepalive"), None);
+    }
+
+    #[test]
+    fn loading_in_stages_counts_the_whole_way_once() {
+        let ev = |cur: &str, v: f32| {
+            format!(
+                r#"data: {{"model":"m","event":"status_change","data":{{"status":"loading","progress":{{"stages":["text_model","mmproj"],"current":"{cur}","value":{v}}}}}}}"#
+            )
+        };
+        assert_eq!(
+            parse_event(&ev("text_model", 0.9)).unwrap().1,
+            ModelState::Loading(0.45)
+        );
+        assert_eq!(
+            parse_event(&ev("mmproj", 0.0)).unwrap().1,
+            ModelState::Loading(0.5)
+        );
+        assert_eq!(
+            parse_event(&ev("mmproj", 1.0)).unwrap().1,
+            ModelState::Loading(1.0)
+        );
+    }
+
+    #[test]
+    fn a_starting_engine_does_not_say_the_same_words_twice() {
+        let f = Facts::default();
+        let roles = BTreeMap::new();
+        let mut s = seen(&f, &roles, Instant::now());
+        let starting = Engine::Starting("Getting ready".into());
+        s.engine = &starting;
+        let l = picture(&s).0;
+        assert_eq!((l.detail.as_str(), l.text.as_str()), ("", "Getting ready"));
     }
 
     #[test]

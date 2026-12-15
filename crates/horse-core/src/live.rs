@@ -26,9 +26,9 @@ fn state_of(status: &serde_json::Value) -> Option<State> {
     match status["status"].as_str().or(status["value"].as_str())? {
         "loaded" => Some(State::Loaded),
         "unloaded" => Some(State::Unloaded),
-        "loading" => Some(State::Loading(
-            status["progress"]["value"].as_f64().unwrap_or(0.0) as f32,
-        )),
+        "loading" => Some(State::Loading(crate::status::loading_progress(
+            &status["progress"],
+        ))),
         _ => None,
     }
 }

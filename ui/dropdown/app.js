@@ -59,6 +59,8 @@ function paint() {
   const machine = line && line.level !== 'rest' && !PAGE_KNOWS.has(line.state);
   let [s, d] = machine ? [line.state, line.detail] : own;
   if (!machine && line && s === 'Ready' && status.kind === 'Ready') d = line.detail;
+  // the states check (HORSE_SELFTEST=states:<question>) hears every change of the footer
+  if (selftest?.startsWith('states') && (stateEl.textContent !== s || detailEl.textContent !== d)) invoke('selftest_step', { step: `foot ${s} ${d}` });
   stateEl.textContent = s;
   detailEl.textContent = d;
   busy('machine', machine && line.level === 'work');
@@ -142,6 +144,10 @@ async function poll(st = status) {
     selftest = 'talking';
     talkPress();
   }
+  if (selftest?.startsWith('states:')) {
+    pending = selftest.slice(7);
+    selftest = 'states';
+  }
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
@@ -155,6 +161,25 @@ async function poll(st = status) {
   } else if (card.dataset.state === 'rest' && card.dataset.view === 'ask') {
     foot('Ready', 'Ask anything');
   }
+}
+
+/* the states check: after the answer, Running now; then Unload the model from there, see it go, quit */
+async function statesCheck(model) {
+  const step = t => invoke('selftest_step', { step: t });
+  const until = async (ok, ms = 60000) => { for (let t = 0; t < ms && !ok(); t += 250) await new Promise(r => setTimeout(r, 250)); return ok(); };
+  selftest = 'states-after';
+  step('done');
+  await new Promise(r => setTimeout(r, 2000));
+  shelf.show();
+  const row = () => document.querySelector(`.running .run[data-kind="model"][data-id="${CSS.escape(model)}"]`);
+  await until(() => row()?.dataset.state === 'Ready');
+  step(`shelf ${row()?.querySelector('.meta')?.textContent}`);
+  await new Promise(r => setTimeout(r, 3000));
+  row()?.querySelector('button.act')?.click();
+  step('unload');
+  step((await until(() => !row())) ? 'unloaded' : 'still there');
+  await new Promise(r => setTimeout(r, 3000));
+  step('quit');
 }
 
 /* the app's live picture: the engine, the footer's line, Running now */
@@ -305,6 +330,7 @@ function finish(me, error) {
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
   }
+  if (selftest === 'states') statesCheck(me.model);
   if (selftest === 'asked') {
     invoke('selftest_step', { step: 'done' });
     setTimeout(() => invoke('selftest_step', { step: 'quit' }), 4000);
