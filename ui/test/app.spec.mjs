@@ -106,6 +106,25 @@ test('coming back to the window shows what the panel made meanwhile, and keeps t
   await page.evaluate(s => { window.__more = [{ ...s, id: 'new-one', title: 'Made in the panel just now' }]; window.dispatchEvent(new Event('focus')); }, SHEETS[0]);
   await page.waitForSelector('.stack [role="option"] b:text("Made in the panel just now")');
   assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), was);
+  assert.ok(await page.evaluate(() => document.activeElement.getAttribute('aria-selected') === 'true'), 'the keys stay on the open sheet');
+});
+
+test('coming back to the window while on This computer stays there', async () => {
+  const page = await open();
+  await page.click('#computer');
+  await page.waitForSelector('body[data-view="computer"]');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'computer');
+});
+
+test('a refresh while the window first loads never moves the reader back to the newest sheet', async () => {
+  const page = await open();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.keyboard.press('End');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.stack [aria-selected="true"] b').innerText(), SHEETS.at(-1).title);
+  assert.ok(await page.evaluate(() => document.activeElement.getAttribute('aria-selected') === 'true'));
 });
 
 test('a picture, a recording and spoken words open as what they are', async () => {

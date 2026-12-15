@@ -50,6 +50,7 @@ async function picture(s) {
 
 /* the stack */
 async function load(want, focus = false) {
+  focus ||= stack.contains(document.activeElement);
   sheets = await invoke('list_sheets').catch(() => []);
   document.body.dataset.sheets = sheets.length ? 'yes' : 'no';
   $('.empty').hidden = sheets.length > 0;
@@ -211,6 +212,10 @@ async function computer() {
 $('#computer').addEventListener('click', computer);
 
 // the keys start in the stack
-load(undefined, true);
-// the panel keeps making sheets while this window waits behind others
-window.addEventListener('focus', () => load(openId));
+let loading = load(undefined, true).finally(() => { loading = null; });
+// the panel keeps making sheets while this window waits behind others;
+// one load at a time, and never under a question being asked
+window.addEventListener('focus', () => {
+  if (loading || !confirmBox.hidden || document.body.dataset.view === 'computer') return;
+  loading = load(openId).finally(() => { loading = null; });
+});
