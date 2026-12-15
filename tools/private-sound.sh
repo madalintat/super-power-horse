@@ -21,10 +21,11 @@ wireplumber.profiles = {
 EOF
 sound_run() {
   env -u PIPEWIRE_REMOTE -u PULSE_SERVER -u DBUS_SESSION_BUS_ADDRESS \
-    XDG_RUNTIME_DIR="$SND" PIPEWIRE_RUNTIME_DIR="$SND" XDG_CONFIG_HOME="$SND/config" XDG_STATE_HOME="$SND/state" "$@" &
+    XDG_RUNTIME_DIR="$SND" PIPEWIRE_RUNTIME_DIR="$SND" XDG_CONFIG_HOME="$SND/config" XDG_STATE_HOME="$SND/state" \
+    setpriv --pdeathsig KILL "$@" &
   SND_PIDS="${SND_PIDS:-} $!"
 }
-# shortcut: a check killed outright leaves these three running on the private folder; kill them by $T if that bites
+# each dies with the shell that sourced this (a check, at its top level) even if it is SIGKILLed: --pdeathsig
 sound_stop() { [ -n "${SND_PIDS:-}" ] && kill $SND_PIDS 2>/dev/null; SND_PIDS=; true; }
 sound_run pipewire > "$SND/pipewire.log" 2>&1
 for i in $(seq 50); do [ -S "$SND/pipewire-0" ] && break; sleep 0.1; done
