@@ -31,8 +31,12 @@ impl DrawSet {
         // the full FLUX.2 VAE first; the open small decoder only when it is the one there
         let vae = files
             .iter()
-            .find(|p| name(p).contains("vae"))
-            .or_else(|| files.iter().find(|p| name(p).contains("decoder")))?
+            .find(|p| ext(p, "safetensors") && name(p).contains("vae"))
+            .or_else(|| {
+                files
+                    .iter()
+                    .find(|p| ext(p, "safetensors") && name(p).contains("decoder"))
+            })?
             .clone();
         let llm = files
             .iter()
@@ -694,6 +698,17 @@ mod tests {
             DrawSet::find(d.path()).unwrap().vae,
             img.join("flux2-vae.safetensors")
         );
+    }
+
+    #[test]
+    fn a_half_downloaded_decoder_is_no_decoder() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("image");
+        touch(&img.join("flux3-image-klein-Q4_K.gguf"), 10);
+        touch(&img.join("Qwen3VL-4B-Instruct-Q4_K_M.gguf"), 10);
+        touch(&img.join("full_encoder_small_decoder.safetensors.part"), 10);
+        touch(&img.join("flux2-vae.safetensors.part"), 10);
+        assert!(DrawSet::find(d.path()).is_none());
     }
 
     #[test]
