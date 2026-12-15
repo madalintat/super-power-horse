@@ -281,6 +281,11 @@ impl Mic {
         })
     }
 
+    /// The recording, growing while it records.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     /// The private folder the recording is in.
     pub fn folder(&self) -> &Path {
         self.scratch.path()

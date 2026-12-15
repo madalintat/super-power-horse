@@ -73,22 +73,35 @@ pub fn ensure_voice_from(
 /// The text in pieces that end a sentence, each long enough to be worth a run
 /// of the engine (so "Dr. Smith" stays together).
 pub fn sentences(text: &str) -> Vec<String> {
+    cut(text, true).0
+}
+
+/// The whole sentences in `text`, and how many bytes of it they took. While
+/// more text may come (`done` false) a mark at the very end is not yet an end:
+/// it may be the "1." of "1.5", and the rest waits.
+pub(crate) fn cut(text: &str, done: bool) -> (Vec<String>, usize) {
     let mut out = vec![];
-    let mut piece = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        piece.push(c);
-        let ends =
-            matches!(c, '.' | '!' | '?' | '…') && chars.peek().is_none_or(|n| n.is_whitespace());
-        if ends && piece.trim().chars().count() >= 30 {
-            out.push(piece.trim().to_string());
-            piece.clear();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
+        let ends = matches!(c, '.' | '!' | '?' | '…')
+            && match chars.peek() {
+                Some((_, n)) => n.is_whitespace(),
+                None => done,
+            };
+        if ends && text[start..end].trim().chars().count() >= 30 {
+            out.push(text[start..end].trim().to_string());
+            start = end;
         }
     }
-    if !piece.trim().is_empty() {
-        out.push(piece.trim().to_string());
+    if done {
+        if !text[start..].trim().is_empty() {
+            out.push(text[start..].trim().to_string());
+        }
+        start = text.len();
     }
-    out
+    (out, start)
 }
 
 /// Writes `text` spoken into the WAV file `out`, which must not exist yet.
@@ -159,6 +172,16 @@ pub fn synthesize_until(
     ))
 }
 
+/// The program that plays the sound: pw-play, or the stand-in a check names in
+/// HORSE_PLAYER so that nothing is ever played in the room.
+pub fn player() -> PathBuf {
+    player_from(std::env::var_os("HORSE_PLAYER"))
+}
+
+fn player_from(set: Option<std::ffi::OsString>) -> PathBuf {
+    set.map_or_else(|| PathBuf::from("pw-play"), PathBuf::from)
+}
+
 /// Says `text` through `player` (pw-play), making the next sentence while one plays;
 /// `stop` cuts the sentence playing off and says no more.
 pub fn speak(
@@ -168,19 +191,42 @@ pub fn speak(
     player: &Path,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for piece in sentences(text) {
+        let _ = tx.send(piece);
+    }
+    drop(tx);
+    speak_from(tts, voice, rx, player, stop)
+}
+
+/// `speak`, for sentences that may still be coming (an answer being written):
+/// it ends when the sender is gone and everything sent was said.
+pub fn speak_from(
+    tts: &Path,
+    voice: &Voice,
+    pieces: std::sync::mpsc::Receiver<String>,
+    player: &Path,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let scratch = crate::listen::Scratch::new()?;
-    let pieces = sentences(text);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let (scratch, pieces) = (&scratch, &pieces);
+    let scratch = &scratch;
     std::thread::scope(|s| {
         // the maker owns the sender, so the player's loop ends when the maker does
         s.spawn(move || {
-            for (i, piece) in pieces.iter().enumerate() {
-                if stop.load(Ordering::SeqCst) {
-                    return;
-                }
+            for i in 0.. {
+                let piece = loop {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match pieces.recv_timeout(std::time::Duration::from_millis(50)) {
+                        Ok(p) => break p,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                };
                 let wav = scratch.path().join(format!("{i}.wav"));
-                let made = synthesize_until(tts, voice, piece, &wav, stop).map(|_| wav);
+                let made = synthesize_until(tts, voice, &piece, &wav, stop).map(|_| wav);
                 let failed = made.is_err();
                 if tx.send(made).is_err() || failed {
                     return; // the player stopped, or there is nothing more to say
@@ -411,6 +457,65 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             t.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
             t.elapsed()
+        );
+    }
+
+    #[test]
+    fn sentences_still_coming_are_said_as_they_come() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'", log.display()),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (l2, t2) = (log.clone(), tx.clone());
+        std::thread::spawn(move || {
+            t2.send("First.".to_string()).unwrap();
+            // the first is said before the second has even been written
+            let t = std::time::Instant::now();
+            while !l2.exists() && t.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            t2.send("Second.".to_string()).unwrap();
+        });
+        drop(tx);
+        speak_from(
+            &fake_tts(d.path()),
+            &voice(d.path()),
+            rx,
+            &player,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "First.|Second.|");
+    }
+
+    #[test]
+    fn stop_while_waiting_for_the_next_sentence_stops_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let player = fake(d.path(), "pw-play", "true");
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        let r = speak_from(&fake_tts(d.path()), &voice(d.path()), rx, &player, &stop);
+        assert_eq!(r, Err("Stopped.".to_string()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        drop(tx); // still open all along: the answer was still being written
+    }
+
+    #[test]
+    fn the_player_can_be_a_stand_in() {
+        assert_eq!(player_from(None), PathBuf::from("pw-play"));
+        assert_eq!(
+            player_from(Some("/x/keep-it".into())),
+            PathBuf::from("/x/keep-it")
         );
     }
 

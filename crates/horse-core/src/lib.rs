@@ -16,3 +16,4 @@ pub mod router;
 pub mod scanner;
 pub mod sheets;
 pub mod speak;
+pub mod talk;
