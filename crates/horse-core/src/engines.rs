@@ -183,6 +183,12 @@ fn fetch_assets(
     Ok(files)
 }
 
+/// One engine download at a time: two at once would share `<dir>.part` and `<dir>.download`.
+static ENGINE_FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn engine_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENGINE_FETCH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Path to `bin` in `dir`, downloading the release's `assets` from GitHub,
 /// checking each against its published sha256 and unpacking them first when
 /// it is not there yet. Nothing half-unpacked is left behind; a stopped or
@@ -196,6 +202,11 @@ fn ensure_release(
     on_progress: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
+    if let Some(found) = find_file(dir, bin) {
+        return Ok(found);
+    }
+    let _one = engine_lock();
+    // another download may have finished it while this one waited
     if let Some(found) = find_file(dir, bin) {
         return Ok(found);
     }
@@ -276,6 +287,22 @@ pub fn ensure_llama_in(
     )
 }
 
+fn sd_dir(m: &Machine) -> PathBuf {
+    let kind = if sd_asset(variant_for(m)).ends_with("-vulkan.zip") {
+        "vulkan"
+    } else {
+        "cpu"
+    };
+    data_root()
+        .join("engines")
+        .join(format!("{SD_BUILD}-{kind}"))
+}
+
+/// The drawing engine is downloaded already.
+pub fn sd_ready(m: &Machine) -> bool {
+    find_file(&sd_dir(m), "sd-server").is_some()
+}
+
 /// `sd-server` for Draw, under `<data>/engines/sd-<commit>-<vulkan|cpu>/`.
 /// Stopped by `stop`, its download carries on next time.
 pub fn ensure_sd(
@@ -284,16 +311,8 @@ pub fn ensure_sd(
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let asset = sd_asset(variant_for(m));
-    let kind = if asset.ends_with("-vulkan.zip") {
-        "vulkan"
-    } else {
-        "cpu"
-    };
-    let dir = data_root()
-        .join("engines")
-        .join(format!("{SD_BUILD}-{kind}"));
     ensure_release(
-        &dir,
+        &sd_dir(m),
         "leejet/stable-diffusion.cpp",
         SD_BUILD,
         &[asset],
@@ -430,6 +449,31 @@ mod tests {
             vec!["llama-b13171-bin-ubuntu-x64.tar.gz".to_string()]
         );
     }
+    #[test]
+    fn a_second_engine_download_waits_for_the_first_and_uses_what_it_got() {
+        // Draw and "Get the drawing engine" at once: the second waits, then finds the engine
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("sd");
+        let held = engine_lock();
+        let dir2 = dir.clone();
+        let second = std::thread::spawn(move || {
+            ensure_release(
+                &dir2,
+                "nobody/nothing",
+                "none",
+                &[],
+                "sd-server",
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sd-server"), b"#!").unwrap();
+        drop(held);
+        assert_eq!(second.join().unwrap().unwrap(), dir.join("sd-server"));
+    }
+
     #[test]
     fn stopping_the_engine_download_keeps_the_part_and_the_next_try_carries_on() {
         use sha2::Digest;

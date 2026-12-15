@@ -11,6 +11,7 @@
 <div class="win">
   <nav class="left" aria-label="Sheets">
     <h1 class="mark"><svg class="horse rest" aria-hidden="true"><path/></svg>Super Power Horse</h1>
+    <p class="doing-now" aria-live="polite"></p>
     <ul class="stack" role="listbox" aria-label="Sheets, newest first"></ul>
     <p class="empty" hidden>Nothing here yet. What you ask, draw, hear and say in the dropdown is kept here as a sheet.</p>
     <p class="foot">Everything stays on this computer. <button id="computer" class="link" type="button">This computer</button></p>
@@ -35,6 +36,11 @@
   <section class="machine" aria-labelledby="machine-h">
     <h2 id="machine-h">This computer</h2>
     <div class="hw"></div>
+    <div class="mem" aria-live="polite"></div>
+    <h3 id="running-h" class="tasks-title">Running now</h3>
+    <ul class="tasks running" id="running-app" aria-labelledby="running-h"></ul>
+    <h3 id="missing-h" class="tasks-title">Missing</h3>
+    <ul class="tasks missing" id="missing-app" aria-labelledby="missing-h"></ul>
     <h3 id="roles-h" class="tasks-title">Roles</h3>
     <ul class="tasks" id="roles-app" aria-labelledby="roles-h"></ul>
     <p class="said" aria-live="polite"></p>

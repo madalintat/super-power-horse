@@ -1,9 +1,10 @@
 // The full app: the stack of sheets, the open sheet, its facts, and This computer.
 // Everything a sheet holds is shown as text or a picture, never parsed as HTML.
-import { HORSE, HORSE_VIEWBOX, STILL } from '../horse.js';
+import { HORSE, HORSE_VIEWBOX, STILL, GALLOP } from '../horse.js';
 import { render } from '../markdown.js';
 import { trace } from '../trace.js';
 import { setupRoles } from '../roles.js';
+import { watchNow, drawNow } from '../now.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -210,6 +211,34 @@ async function computer() {
   rows.forEach(([, bar, part]) => fitBar(bar, part));
 }
 $('#computer').addEventListener('click', computer);
+
+/* what is running now, and the memory used and free: pushed by the app as it changes */
+let now = null;
+const tellNow = e => { said.textContent = String(e); };
+function drawMemory() {
+  const m = now?.memory;
+  const used = (label, u, t) => el('div', {}, el('small', { textContent: label }), el('b', {}, gb(u), el('span', { textContent: `of ${gb(t)} GB used` })), el('p', { textContent: `${gb(Math.max(0, t - u))} GB free` }));
+  const kids = [];
+  if (m?.gpu_total) kids.push(used('Graphics card memory, now', m.gpu_used, m.gpu_total));
+  if (m?.ram_total) kids.push(used('Memory, now', m.ram_used, m.ram_total));
+  $('.mem').replaceChildren(...kids);
+}
+function drawRunning() {
+  drawNow($('#running-app'), $('#missing-app'), now, { invoke, Channel, tell: tellNow });
+  drawMemory();
+}
+drawRunning();
+/* the mark says what the machine is doing on every screen; its horse runs while it works */
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let gallop = null;
+function drawLine() {
+  $('.doing-now').textContent = now?.line?.text ?? '';
+  const work = now?.line?.level === 'work';
+  horse.setAttribute('class', work ? 'horse work' : 'horse rest');
+  if (work && !gallop && !reduce) { let f = 0; gallop = setInterval(() => horse.querySelector('path').setAttribute('d', HORSE[GALLOP[f++ % GALLOP.length]]), 85); }
+  if (!work && gallop) { clearInterval(gallop); gallop = null; horse.querySelector('path').setAttribute('d', HORSE[STILL]); }
+}
+watchNow(invoke, Channel, n => { now = n; drawRunning(); drawLine(); });
 
 // the keys start in the stack
 let loading = load(undefined, true).finally(() => { loading = null; });

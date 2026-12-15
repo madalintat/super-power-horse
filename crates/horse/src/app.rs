@@ -3,7 +3,6 @@
 use crate::{panel, start};
 use horse_core::ask::{self, Asking, Piece};
 use horse_core::{config, engines};
-use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,14 +12,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", content = "text")]
-pub enum Status {
-    /// Getting the engine ready; the text says what is happening.
-    Starting(String),
-    Ready,
-    Failed(String),
-}
+pub use horse_core::status::Engine as Status;
 
 #[derive(Default)]
 struct Link {
@@ -56,6 +48,8 @@ pub(crate) struct Shared {
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// The sheet of the conversation going on in the panel.
     pub(crate) conversation: Mutex<Option<horse_core::sheets::Sheet>>,
+    /// The model writing an answer now, and when that answer started (which answer it is).
+    pub(crate) answering: Mutex<Option<(Instant, String)>>,
 }
 
 pub(crate) enum Msg {
@@ -78,7 +72,16 @@ const GALLOP: [&[u8]; 9] = [
 ];
 
 pub(crate) fn set_status(app: &AppHandle, s: Status) {
+    // a stopped engine took its models with it
+    if matches!(s, Status::Failed(_)) {
+        horse_core::status::board().engine_gone();
+    }
     *app.state::<Shared>().status.lock().unwrap() = s;
+    horse_core::status::board().poke();
+}
+
+pub(crate) fn engine_status(app: &AppHandle) -> Status {
+    app.state::<Shared>().status.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -134,6 +137,8 @@ fn ask(
     }
     state.busy.fetch_add(1, Ordering::SeqCst);
     let (asked, answered_by, started) = (messages.clone(), model.clone(), Instant::now());
+    *state.answering.lock().unwrap() = Some((started, model.clone()));
+    horse_core::status::board().poke();
     let mut words = String::new();
     let mut speaker =
         (speak == Some(true)).then(|| crate::speaking::Speaker::start(app.clone(), voice));
@@ -153,6 +158,12 @@ fn ask(
         let _ = on.send(p);
         if end {
             let s = app.state::<Shared>();
+            {
+                let mut a = s.answering.lock().unwrap();
+                if a.as_ref().is_some_and(|(t, _)| *t == started) {
+                    *a = None;
+                }
+            }
             s.busy.fetch_sub(1, Ordering::SeqCst);
             if !words.is_empty() {
                 crate::sheets::keep_answer(
@@ -255,7 +266,16 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
         shared.shelf.set(routes.clone(), &machine, vec![], &cfg);
         std::thread::spawn(move || gateway.serve_on(server));
         let a2 = app.clone();
+        let mut fetching: Option<horse_core::status::Downloading> = None;
         let mut progress = move |got: u64, total: u64| {
+            fetching
+                .get_or_insert_with(|| {
+                    horse_core::status::Downloading::start("engine", "Downloading the engine", None)
+                })
+                .progress(got, total);
+            if got >= total {
+                fetching = None;
+            }
             set_status(
                 &a2,
                 Status::Starting(format!(
@@ -290,6 +310,11 @@ fn engine_thread(app: AppHandle, msgs: mpsc::Receiver<Msg>, done: mpsc::Sender<(
                     &mut note,
                 )?;
                 shared.shelf.set(routes.clone(), &machine, models, &cfg);
+                let pid = engine.pid();
+                horse_core::status::board().report(|f| {
+                    f.engine_pid = Some(pid);
+                    f.models.clear(); // a new engine: nothing is loaded in it yet
+                });
                 Ok(engine)
             },
             |e| e.check(),
@@ -334,9 +359,20 @@ fn say_state(state: &str) {
 fn tray_thread(app: AppHandle) {
     std::thread::spawn(move || {
         let (mut frame, mut was_working, mut said) = (0usize, false, None);
+        let mut doing = (0, false, false);
         loop {
             std::thread::sleep(Duration::from_millis(85));
             let st = app.state::<Shared>();
+            // the microphone and the voice change in the talk flow: the board looks again
+            let now = (
+                st.busy.load(Ordering::SeqCst),
+                st.recorder.lock().unwrap().is_some(),
+                st.speaking.lock().unwrap().is_some(),
+            );
+            if now != doing {
+                doing = now;
+                horse_core::status::board().poke();
+            }
             let working = st.busy.load(Ordering::SeqCst) > 0
                 || matches!(*st.status.lock().unwrap(), Status::Starting(_));
             if said != Some(working) {
@@ -441,6 +477,7 @@ fn run_with(open: bool, sheets: bool) {
             recorder: Mutex::new(None),
             speaking: Mutex::new(None),
             conversation: Mutex::new(None),
+            answering: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             hide_panel,
@@ -461,6 +498,9 @@ fn run_with(open: bool, sheets: bool) {
             crate::shelf::plan,
             crate::shelf::download,
             crate::shelf::stop_download,
+            crate::shelf::get_model,
+            crate::shelf::get_draw_engine,
+            crate::now::watch_now,
             crate::shelf::first_run,
             crate::shelf::use_folder,
             crate::shelf::get_pack,
@@ -532,6 +572,7 @@ fn run_with(open: bool, sheets: bool) {
             }
             let handle2 = handle.clone();
             engine_thread(handle.clone(), quit_rx, done_tx);
+            crate::now::start(handle.clone());
             tray_thread(handle);
             if open {
                 panel::set_open(true);

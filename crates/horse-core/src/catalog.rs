@@ -79,6 +79,11 @@ pub fn save_path(entry: &Entry, file: &File) -> PathBuf {
     }
 }
 
+/// The engine runs it: anything but a voice or a drawing model, which run on their own.
+pub fn in_engine(e: &Entry) -> bool {
+    e.roles.iter().any(|r| r != "speak" && r != "draw")
+}
+
 /// Everything recommended for this class.
 pub fn starter(class: MachineClass) -> Vec<&'static Entry> {
     catalog()
@@ -253,6 +258,21 @@ pub fn download_from(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_models_the_engine_runs_need_it_restarted() {
+        let by = |id: &str| super::catalog().iter().find(|e| e.id == id).unwrap();
+        assert!(super::in_engine(by("lfm3-1.7b")));
+        assert!(super::in_engine(by("cohere-transcribe-2.0-nano")));
+        assert!(
+            !super::in_engine(by("kokoro-82m")),
+            "a voice is not in the engine"
+        );
+        assert!(
+            !super::in_engine(by("flux3-image-klein")),
+            "nor is a drawing model"
+        );
+    }
+
     use super::*;
     use crate::hub::fake;
     use crate::machine::Card;
