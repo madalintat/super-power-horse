@@ -75,10 +75,15 @@ async function open(over = {}) {
       if (cmd === 'this_computer') return s.computer;
       if (cmd === 'models') return s.models;
       if (cmd === 'watch_now') { window.__now = args.on; return null; }
-      return null;
+      if (args && args.on) window.__ch = { ...window.__ch, [cmd]: args.on };
+      // replies are plain data: { error } throws, and `plan` is looked up by repo
+      let r = cmd in (window.__replies || {}) ? window.__replies[cmd] : (s.replies || {})[cmd];
+      if (cmd === 'plan' && r) r = r[args.repo];
+      if (r && r.error) throw r.error;
+      return r ?? null;
     } } };
   }, { sheets: SHEETS, computer: COMPUTER, models: MODELS, png: PNG, roles: ROLES, ...over });
-  await page.goto(url);
+  await page.goto(url + (over.hash ?? ''));
   await page.waitForSelector('.stack [role="option"], .empty:not([hidden])');
   return page;
 }
@@ -198,7 +203,7 @@ test('with no sheets it says where they come from', async () => {
   assert.ok(!(await page.locator('#delete').isVisible()));
 });
 
-test('This computer: the card, memory, processor and how each model fits', async () => {
+test('This computer: the card, memory, processor, and every model on disk with its size, what it can do, its jobs and how it fits', async () => {
   const page = await open();
   await page.click('#computer');
   await page.waitForSelector('.models tbody tr');
@@ -207,40 +212,60 @@ test('This computer: the card, memory, processor and how each model fits', async
   assert.match(hw, /31\s*GB/);
   assert.match(hw, /i7-12700H/);
   assert.doesNotMatch(hw, /\(R\)|\(TM\)/);
+  await page.waitForFunction(() => document.querySelector('.models tbody tr .can')?.textContent);
   const rows = await page.locator('.models tbody tr').allInnerTexts();
   assert.equal(rows.length, 3);
-  assert.match(rows[0], /LFM3-1.7B-Q8_0[\s\S]*1.8 GB[\s\S]*Fits on the graphics card/);
-  assert.match(rows[1], /Part on the graphics card/);
+  assert.match(rows[0], /LFM3-1.7B-Q8_0[\s\S]*1.8 GB[\s\S]*Answers[\s\S]*Quick[\s\S]*Fits on the graphics card/);
+  assert.match(rows[1], /MiniCPM5-15B-A2.5B-Q4_K_M[\s\S]*Answers what you type[\s\S]*Part on the graphics card/);
   assert.match(rows[2], /Too big for this computer/);
   assert.equal(await page.locator('.models canvas').count(), 3);
+  assert.equal(await page.locator('.models button:text("Remove from list")').count(), 3);
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${SHOTS}/app-computer.png` });
+  await page.locator('.models').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/app-computer-models.png` });
   await page.locator('.stack [role="option"]').first().click();
   assert.ok(await page.locator('.sheet').isVisible());
 });
 
-test('This computer has the same roles: change one, hear a voice', async () => {
+test('a model comes off the list with its files kept, and can be put back', async () => {
+  const page = await open({ replies: { hidden_models: [] } });
+  await page.click('#computer');
+  await page.waitForSelector('.models tbody tr');
+  assert.match(await page.locator('.machine').innerText(), /Its files stay/);
+  await page.evaluate(() => { window.__replies = { hidden_models: ['Huge-400B'] }; });
+  await page.locator('.models tr:has-text("Huge-400B") button:text("Remove from list")').click();
+  assert.deepEqual((await calls(page, 'list_model'))[0][1], { id: 'Huge-400B', listed: false });
+  await page.waitForSelector('.off-list li:has-text("Huge-400B")');
+  await page.locator('.off-list button:text("Put back")').click();
+  assert.deepEqual((await calls(page, 'list_model'))[1][1], { id: 'Huge-400B', listed: true });
+  // refused: it says why, in the page
+  await page.evaluate(() => { window.__replies = { list_model: { error: 'MiniCPM5-15B-A2.5B-Q4_K_M is used for answering what you type. Choose another model for it first.' } }; });
+  await page.locator('.models tr:has-text("MiniCPM5") button:text("Remove from list")').click();
+  await page.waitForSelector('.said:text("Choose another model for it first.")');
+});
+
+test('This computer has the same board: change a job, hear a voice', async () => {
   const page = await open();
   await page.click('#computer');
-  await page.waitForSelector('#roles-app .task');
-  assert.deepEqual(await page.locator('#roles-app .task .top .name').allInnerTexts(),
+  await page.waitForSelector('#board-app .job');
+  assert.deepEqual(await page.locator('#board-app .job .job-name').allInnerTexts(),
     ['Answers what you type', 'Writes down speech', 'Reads aloud', 'Hears and answers aloud']);
-  assert.equal(await page.locator('.task[data-role="voice"] .now').innerText(), 'pocket-tts, Alba');
-  assert.match(await page.locator('.task[data-role="voice-to-voice"]').innerText(), /When one is chosen, Talk sends what you say to it as sound, and it answers aloud./);
-  await page.locator('.task[data-role="talk"] button:text("Change")').click();
+  assert.equal(await page.locator('.job[data-role="voice"] .model').getAttribute('title'), 'pocket-tts, Alba');
+  await page.locator('.job[data-role="talk"] button.job-line').click();
   await page.evaluate(r => { r.roles[0].current = 'LFM3-1.7B-Q8_0'; window.__roles = r; }, structuredClone(ROLES));
-  await page.locator('.task[data-role="talk"] .option[data-id="LFM3-1.7B-Q8_0"]').click();
+  await page.locator('.job[data-role="talk"] .option[data-id="LFM3-1.7B-Q8_0"]').click();
   assert.deepEqual((await calls(page, 'use_for'))[0][1], { role: 'talk', id: 'LFM3-1.7B-Q8_0' });
-  await page.waitForSelector('.task[data-role="talk"] .now:text("LFM3-1.7B-Q8_0")');
-  await page.locator('.task[data-role="voice"] button:text("Change")').click();
-  await page.locator('.task[data-role="voice"] button:text("Hear it")').click();
+  await page.waitForFunction(() => document.querySelector('.job[data-role="talk"] .model').title === 'LFM3-1.7B-Q8_0');
+  await page.locator('.job[data-role="voice"] button.job-line').click();
+  await page.locator('.job[data-role="voice"] button:text("Hear it")').click();
   assert.deepEqual((await calls(page, 'hear_voice'))[0][1].speaker, 'alba');
   await page.evaluate(() => window.__hear.onmessage({ kind: 'Speaking' }));
   await page.waitForSelector('.said:text("Speaking a short sample")');
   await page.screenshot({ path: `${SHOTS}/app-computer-roles.png`, fullPage: true });
 });
 
-/* This computer: what is running now, what is missing, and the memory used and free */
+/* This computer: what is in memory now, what is missing, and the memory used and free */
 const NOW = {
   engine: { kind: 'Ready' },
   line: { state: 'Loading', detail: 'minicpm5 · 42%', level: 'work', text: 'Loading minicpm5 · 42%' },
@@ -250,17 +275,19 @@ const NOW = {
   ],
   missing: [{ job: 'Draws pictures', text: 'No drawing model.', fix: { label: 'Get FLUX 3 Klein, 5.9 GB', cmd: 'get_model', id: 'flux3-image-klein' } }],
   memory: { ram_used: 12.4 * 2 ** 30, ram_total: 31 * 2 ** 30, gpu_used: 1.2 * 2 ** 30, gpu_total: 4 * 2 ** 30 },
+  using: [{ role: 'talk', doing: 'answering' }],
 };
 
-test('This computer shows Running now, Missing, and the memory used and free, live', async () => {
+test('This computer shows what is in memory, the job in use, what is missing, and the memory used and free, live', async () => {
   const page = await open();
   await page.click('#computer');
   await page.waitForFunction(() => window.__now);
   await page.evaluate(n => window.__now.onmessage(n), NOW);
   await page.waitForSelector('#running-app .run[data-state="Loading"]');
-  assert.deepEqual(await page.locator('#running-app .run .name').allInnerTexts(), NOW.running.map(t => t.name));
-  assert.equal(await page.locator('#running-app .run').nth(1).locator('.meta').innerText(), 'Ready, 620 MB in memory');
-  assert.equal(await page.locator('#missing-app .gap .name').innerText(), 'Draws pictures');
+  assert.deepEqual(await page.locator('#running-app .run .name').allInnerTexts(), ['MiniCPM5-15B', 'cohere-transcribe']);
+  assert.equal(await page.locator('#running-app .run').nth(1).locator('.meta').textContent(), 'Ready, 620 MB in memory');
+  await page.waitForSelector('.job[data-role="talk"][data-using]');
+  assert.equal(await page.locator('.job[data-role="draw"] .gap-text').innerText(), 'No drawing model.');
   const mem = await page.locator('.mem').innerText();
   assert.match(mem, /1\.2\s*of 4 GB used/);
   assert.match(mem, /2\.8 GB free/);
@@ -269,15 +296,96 @@ test('This computer shows Running now, Missing, and the memory used and free, li
   await page.screenshot({ path: `${SHOTS}/app-running-now.png` });
   await page.locator('#running-app .run').first().locator('button.act').click();
   assert.deepEqual((await calls(page, 'unload')).map(c => c[1]), [{ id: 'MiniCPM5-15B-A2.5B-Q4_K_M' }]);
-  await page.locator('#missing-app button.act').click();
+  await page.locator('.job[data-role="draw"] button.act').click();
   assert.equal((await calls(page, 'get_model'))[0][1].id, 'flux3-image-klein');
   // a change comes in: it is shown with nothing asked
   const n = (await page.evaluate(() => window.__calls.length));
-  await page.evaluate(n => window.__now.onmessage({ ...n, running: [], missing: [], memory: { ...n.memory, gpu_used: null, gpu_total: null } }), NOW);
+  await page.evaluate(n => window.__now.onmessage({ ...n, running: [], missing: [], using: [], memory: { ...n.memory, gpu_used: null, gpu_total: null } }), NOW);
   await page.waitForSelector('#running-app .run.quiet');
-  assert.ok(await page.locator('#missing-h').isHidden());
+  assert.equal(await page.locator('.job[data-role="draw"]').count(), 0);
   assert.doesNotMatch(await page.locator('.mem').innerText(), /graphics card/i);
   assert.equal(await page.evaluate(() => window.__calls.length), n);
+});
+
+test('opened from the dropdown, the full app starts on This computer', async () => {
+  const page = await open({ hash: '#computer' });
+  await page.waitForSelector('.machine #board-app');
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'computer');
+  await page.evaluate(() => { document.body.dataset.view = 'sheet'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
+  await page.waitForFunction(() => document.body.dataset.view === 'computer');
+});
+
+/* Get more: on This computer, never in the dropdown */
+const GB = 2 ** 30;
+const MORE = {
+  search: [
+    { repo: 'ggml-org/gemma-4-E2B-it-GGUF', downloads: 900, vision: true },
+    { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', downloads: 800, vision: true },
+  ],
+  plan: {
+    'ggml-org/Qwen4-35B-A3B-GGUF': { repo: 'ggml-org/Qwen4-35B-A3B-GGUF', quant: 'Q4_K_M', files: [], size: 31.2 * GB, fit: 'TooBig' },
+    'ggml-org/gemma-4-E2B-it-GGUF': { repo: 'ggml-org/gemma-4-E2B-it-GGUF', quant: 'Q4_0', files: [], size: 3.2 * GB, fit: 'Slower' },
+  },
+  status: { kind: 'Ready' },
+};
+const found = (page, repo) => page.locator(`.more .row[data-repo="${repo}"]`);
+
+test('get more finds models, says how each fits, and downloads with progress and Stop', async () => {
+  const page = await open({ replies: MORE });
+  await page.click('#computer');
+  await page.click('#find-more');
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  const small = found(page, 'ggml-org/gemma-4-E2B-it-GGUF');
+  const big = found(page, 'ggml-org/Qwen4-35B-A3B-GGUF');
+  assert.equal(await small.locator('.name').innerText(), 'gemma-4-E2B-it');
+  assert.match(await small.locator('.meta').innerText(), /Slower, from memory/);
+  assert.match(await big.locator('.meta').innerText(), /Too big for this computer/);
+  assert.ok(await big.locator('button:text("Download")').isDisabled());
+  await page.locator('.more').evaluate(e => e.scrollIntoView({ block: 'end' }));
+  await page.screenshot({ path: `${SHOTS}/app-get-more.png` });
+  await small.locator('button:text("Download")').click();
+  assert.deepEqual((await calls(page, 'download'))[0][1].repo, 'ggml-org/gemma-4-E2B-it-GGUF');
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Progress', done: 1.2 * 2 ** 30, total: 3.2 * 2 ** 30 }));
+  assert.equal(await small.locator('.live').innerText(), '1.2 of 3.2 GB');
+  await small.locator('button:text("Stop")').click();
+  assert.equal((await calls(page, 'stop_download')).length, 1);
+  await page.evaluate(() => window.__ch.download.onmessage({ kind: 'Failed', text: 'Stopped.' }));
+  assert.equal(await small.locator('.live').innerText(), 'Stopped.');
+});
+
+test('typing in get more searches', async () => {
+  const page = await open({ replies: MORE });
+  await page.click('#computer');
+  await page.fill('#find', 'coder');
+  await page.press('#find', 'Enter');
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'search' && c[1].query === 'coder'));
+});
+
+test('after a download the page follows the restart and lists the new model', async () => {
+  const page = await open({ replies: MORE });
+  await page.click('#computer');
+  await page.click('#find-more');
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  await found(page, 'ggml-org/gemma-4-E2B-it-GGUF').locator('button:text("Download")').click();
+  const before = (await calls(page, 'models')).length;
+  await page.evaluate(() => { window.__replies = { status: { kind: 'Starting', text: 'Adding the new model' } }; window.__ch.download.onmessage({ kind: 'Done' }); });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { window.__replies = { status: { kind: 'Ready' } }; });
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("Added. It is in the list above")');
+  assert.ok((await calls(page, 'models')).length > before);
+  await page.evaluate(() => { window.__replies = { status: { kind: 'Starting', text: 'x' } }; });
+});
+
+test('a restart that fails after a download says why', async () => {
+  const page = await open({ replies: MORE });
+  await page.click('#computer');
+  await page.click('#find-more');
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .meta:text("3.2 GB")');
+  await found(page, 'ggml-org/gemma-4-E2B-it-GGUF').locator('button:text("Download")').click();
+  await page.evaluate(() => { window.__replies = { status: { kind: 'Starting', text: 'x' } }; window.__ch.download.onmessage({ kind: 'Done' }); });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { window.__replies = { status: { kind: 'Failed', text: 'The engine did not start.' } }; });
+  await page.waitForSelector('.more .row[data-repo="ggml-org/gemma-4-E2B-it-GGUF"] .live:text("The engine did not start.")');
 });
 
 test('every screen of the full app says what the machine is doing, and the horse works while it does', async () => {

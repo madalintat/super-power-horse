@@ -1,18 +1,18 @@
-// Roles: which model does each job, changed at once. Shared by the dropdown's
-// Models view and the full app's This computer. Names from disk go on the page as text.
+// The board: one line per job, the model doing it, what that model is doing
+// now and its size; a line opens a chooser of the models that can do the job.
+// Shared by the dropdown's Models view and the full app's This computer.
+// Names from disk and the internet go on the page as text.
+import { el, short, button as fixButton } from './now.js';
 
-const NAME = {
+export const NAME = {
   talk: 'Answers what you type',
   'talk-spoken': 'Answers when you talk',
-  quick: 'Quick answers',
-  'talk-careful': 'Careful answers',
+  quick: 'Quick',
+  'talk-careful': 'Careful',
   see: 'Reads pictures',
   listen: 'Writes down speech',
   voice: 'Reads aloud',
   'voice-to-voice': 'Hears and answers aloud',
-};
-const NOTE = {
-  'voice-to-voice': 'When one is chosen, Talk sends what you say to it as sound, and it answers aloud. Other apps use it through the address too.',
 };
 const KOKORO_LANG = { a: 'American', b: 'British', e: 'Spanish', f: 'French', h: 'Hindi', i: 'Italian', j: 'Japanese', p: 'Brazilian', z: 'Chinese' };
 const LANG = { en: 'English', fr: 'French', de: 'German', es: 'Spanish', it: 'Italian', pt: 'Portuguese', hi: 'Hindi', te: 'Telugu', ko: 'Korean', zh: 'Chinese', ja: 'Japanese' };
@@ -30,73 +30,99 @@ export function speakerName(s) {
   return title(s);
 }
 
-const el = (tag, cls, text) => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-};
-const button = (cls, label, on) => {
+const btn = (cls, label, on) => {
   const b = el('button', cls, label);
   b.type = 'button';
   b.addEventListener('click', on);
   return b;
 };
+const pct = p => `${Math.round((p || 0) * 100)}%`;
 
-/* fills `list` with one row per role; `onChange` runs after a choice counts, `onSaid` hears Hear it */
-export function setupRoles({ list, invoke, Channel, tell, onChange = () => {}, onSaid = () => {} }) {
-  let data = { roles: [], tried: [] }, open = null, copying = null;
+/* a running thing's state as the board says it: [data-state, words] */
+const RUN = { Ready: ['in-memory', 'in memory'], Asleep: ['asleep', 'asleep'], Unloading: ['unloading', 'unloading'], Failed: ['failed', 'could not load'], Starting: ['loading', 'starting'] };
 
-  const change = p => p.then(() => { onChange(); return refresh(); }, tell);
+/* fills `list` with the board; `onChange` runs after a choice counts, `onSaid` hears Hear it */
+export function setupBoard({ list, invoke, Channel, tell, onChange = () => {}, onSaid = () => {} }) {
+  let data = { roles: [], tried: [] }, rows = [], now = null, open = null, copying = null;
+  const ctx = { invoke, Channel, tell };
 
-  function current(r) {
-    if (r.role === 'voice') {
-      const v = r.choices.find(c => c.id === r.current);
-      if (!v) return 'Kokoro, fetched the first time something is read aloud';
-      return r.speaker ? `${v.folder}, ${speakerName(r.speaker)}` : v.folder;
+  /* what a model is doing now: the app's live picture, else the engine's list */
+  function stateOf(role, id) {
+    if (!id) return ['none', ''];
+    const t = now?.running?.find(x => (role === 'voice' ? x.kind === 'voice' : x.kind === 'model' && x.id === id));
+    if (t?.state === 'Loading' || t?.state === 'Waking') return ['loading', `${t.state === 'Waking' ? 'waking' : 'loading'} ${pct(t.progress)}`];
+    if (t && RUN[t.state]) return RUN[t.state];
+    if (now?.running || role === 'voice') return ['not-loaded', 'not loaded'];
+    const st = rows.find(m => m.id === id)?.state;
+    if (st?.kind === 'Loaded') return RUN.Ready;
+    if (st?.kind === 'Loading') return ['loading', `loading ${pct(st.progress)}`];
+    return ['not-loaded', 'not loaded'];
+  }
+
+  /* where a choice runs, then whether it fits in what is free right now */
+  function fitsNow(c) {
+    if (now?.running?.some(t => t.kind === 'model' && t.id === c.id && t.state === 'Ready')) return 'In memory now';
+    const m = now?.memory;
+    if (!m || /too big/i.test(c.fit)) return '';
+    const freeRam = Math.max(0, m.ram_total - m.ram_used);
+    if (m.gpu_total != null && !/processor/i.test(c.fit)) {
+      const freeCard = Math.max(0, m.gpu_total - m.gpu_used);
+      if (c.size <= freeCard) return 'Fits in free graphics memory now';
+      if (c.size <= freeCard + freeRam) return 'Fits now, part in memory';
+      return 'Unload something first';
     }
-    if (r.current) return r.current;
-    return r.role === 'talk-spoken' ? 'The same as typed questions' : 'None chosen';
+    return c.size <= freeRam ? 'Fits in free memory now' : 'Unload something first';
+  }
+
+  // refused: the line goes back first, then it says why
+  const change = (p, keep) => p.then(() => { onChange(); return refresh(keep); }, e => refresh(keep).then(() => tell(e)));
+
+  function pick(r, c) {
+    // instant: the line shows the pick while the app saves it; a refusal puts it back
+    data = { ...data, roles: data.roles.map(x => (x === r ? { ...r, current: c.id, speaker: null } : x)) };
+    open = null;
+    draw(r.role);
+    change(r.role === 'voice' ? invoke('use_voice', { id: c.id, speaker: null }) : invoke('use_for', { role: r.role, id: c.id }), r.role);
   }
 
   function voiceExtras(r, li) {
     const v = r.choices.find(c => c.id === r.current);
     if (v && v.speakers.length > 1) {
-      const id = `speaker-${list.id || 'roles'}`;
+      const id = `speaker-${list.id || 'board'}`;
       const label = el('label', 'speaker-label', 'Speaker');
       label.htmlFor = id;
-      const pick = el('select', 'speaker');
-      pick.id = id;
+      const sel = el('select', 'speaker');
+      sel.id = id;
       for (const s of v.speakers) {
         const o = el('option', null, speakerName(s));
         o.value = s;
         o.selected = s === (r.speaker || v.default_speaker);
-        pick.append(o);
+        sel.append(o);
       }
-      pick.addEventListener('change', () => change(invoke('use_voice', { id: v.id, speaker: pick.value })));
+      sel.addEventListener('change', () => change(invoke('use_voice', { id: v.id, speaker: sel.value })));
       const line = el('div', 'speaker-line');
-      line.append(label, pick);
-      li.append(line);
-    }
-    if (v) {
-      const hear = button('act hear', 'Hear it', () => {
+      line.append(label, sel, btn('act hear', 'Hear it', () => {
         const on = new Channel();
         on.onmessage = onSaid;
-        const speaker = li.querySelector('select.speaker')?.value || r.speaker || null;
-        invoke('hear_voice', { id: v.id, speaker, on }).catch(tell);
-      });
-      const acts = el('div', 'acts');
-      acts.append(hear);
-      li.append(acts);
+        invoke('hear_voice', { id: v.id, speaker: sel.value, on }).catch(tell);
+      }));
+      li.append(line);
+    } else if (v) {
+      const line = el('div', 'speaker-line');
+      line.append(btn('act hear', 'Hear it', () => {
+        const on = new Channel();
+        on.onmessage = onSaid;
+        invoke('hear_voice', { id: v.id, speaker: r.speaker || null, on }).catch(tell);
+      }));
+      li.append(line);
     }
     if (data.tried.length) {
       li.append(el('p', 'meta tried-title', 'Voices you tried on this computer. Use copies one into your models folder; the original stays.'));
-      const ul = el('ul', 'options');
+      const ul = el('ul', 'tried');
       for (const t of data.tried) {
         const row = el('li', 'option-row');
         row.dataset.id = t.id;
-        const busy = copying === t.id;
-        const b = button('act', busy ? 'Copying…' : `Use, ${size(t.size)}`, () => {
+        const b = btn('act', copying === t.id ? 'Copying…' : `Use, ${size(t.size)}`, () => {
           copying = t.id;
           draw();
           change(invoke('copy_voice', { id: t.id })).finally(() => { copying = null; draw(); });
@@ -109,50 +135,127 @@ export function setupRoles({ list, invoke, Channel, tell, onChange = () => {}, o
     }
   }
 
-  function row(r) {
-    const li = el('li', 'task');
-    li.dataset.role = r.role;
-    const top = el('div', 'top');
-    const name = el('span', 'name', NAME[r.role] || r.role);
-    const toggle = button('act', open === r.role ? 'Done' : 'Change', () => {
-      open = open === r.role ? null : r.role;
-      draw();
-      // the choices open below the row: bring them into the card's view
-      if (open) list.querySelector(`.task[data-role="${open}"]`)?.scrollIntoView({ block: 'start' });
-    });
-    toggle.setAttribute('aria-expanded', String(open === r.role));
-    toggle.setAttribute('aria-label', `${open === r.role ? 'Done changing' : 'Change'}: ${NAME[r.role] || r.role}`);
-    top.append(name, toggle);
-    li.append(top, el('p', 'meta now', current(r)));
-    if (NOTE[r.role]) li.append(el('p', 'meta', NOTE[r.role]));
-    if (open !== r.role) return li;
+  function chooser(r, li) {
     const ul = el('ul', 'options');
-    ul.setAttribute('aria-label', NAME[r.role] || r.role);
+    ul.setAttribute('aria-label', `Models for ${NAME[r.role] || r.role}`);
     for (const c of r.choices) {
-      const b = button('option', null, () => change(r.role === 'voice'
-        ? invoke('use_voice', { id: c.id, speaker: null })
-        : invoke('use_for', { role: r.role, id: c.id })));
+      const b = btn('option', null, () => pick(r, c));
       b.dataset.id = c.id;
       b.setAttribute('aria-pressed', String(c.id === r.current));
-      const bits = [size(c.size), c.fit];
+      const bits = [c.fit, fitsNow(c)];
       if (c.speakers.length > 1) bits.push(`${c.speakers.length} speakers`);
-      b.append(el('span', 'name', r.role === 'voice' ? c.folder : c.id), el('span', 'meta', bits.join(' · ')));
+      b.append(el('span', 'name', r.role === 'voice' ? c.folder : c.id), el('span', 'size', size(c.size)), el('span', 'meta', bits.filter(Boolean).join('. ')));
       const item = el('li');
       item.append(b);
       ul.append(item);
     }
-    if (!r.choices.length) ul.append(el('li', 'meta', 'Nothing on this computer can do this yet.'));
+    if (!r.choices.length) ul.append(el('li', 'meta', 'Nothing on this computer can do this yet. Get more in the full app.'));
     li.append(ul);
     if (r.role === 'voice') voiceExtras(r, li);
+  }
+
+  function gap(li, m) {
+    li.dataset.state = 'missing';
+    li.querySelector('.state').lastChild.textContent = 'missing';
+    const g = el('div', 'gap');
+    g.append(el('span', 'gap-text', m.text));
+    if (m.fix) g.append(fixButton(m.fix, ctx));
+    li.append(g);
+  }
+
+  function line(r, talk) {
+    const li = el('li', 'job');
+    li.dataset.role = r.role;
+    // Answers when you talk uses the typed one's model until one is chosen
+    const id = r.current ?? (r.role === 'talk-spoken' ? talk?.current : null);
+    const c = (r.role === 'talk-spoken' && !r.current ? talk : r)?.choices.find(x => x.id === id);
+    const [state, words] = stateOf(r.role, id);
+    const using = now?.using?.find(u => u.role === r.role);
+    li.dataset.state = state;
+    if (using) li.dataset.using = using.doing;
+    let name = r.role === 'voice' && c ? short(c.folder) : id ? short(id) : 'none chosen';
+    let full = r.role === 'voice' && c ? (r.speaker ? `${c.folder}, ${speakerName(r.speaker)}` : c.folder) : id || 'None chosen';
+    if (r.role === 'talk-spoken' && !r.current) { name = 'same as typed'; full = `The same as typed questions${id ? `: ${id}` : ''}`; }
+    const top = btn('job-line', null, () => {
+      open = open === r.role ? null : r.role;
+      draw();
+      const mine = list.querySelector(`.job[data-role="${r.role}"]`);
+      if (open) { mine.scrollIntoView({ block: 'nearest' }); (mine.querySelector('.option[aria-pressed="true"]') || mine.querySelector('.option'))?.focus(); }
+    });
+    top.setAttribute('aria-expanded', String(open === r.role));
+    const model = el('span', 'model', name);
+    model.title = full;
+    const st = el('span', 'state');
+    st.append(el('span', 'dot'), el('span', 'words', using ? `in use: ${using.doing}` : words));
+    top.append(el('span', 'job-name', NAME[r.role] || r.role), model, st, el('span', 'size', c ? size(c.size) : ''));
+    top.setAttribute('aria-label', `${NAME[r.role] || r.role}: ${full}, ${using ? `in use, ${using.doing}` : words || 'nothing chosen'}. Change`);
+    li.append(top);
+    const m = now?.missing?.find(x => x.job === NAME[r.role] || (r.role === 'talk' && x.job === 'Answers what you type'));
+    if (m) gap(li, m);
+    if (open === r.role) chooser(r, li);
     return li;
   }
 
-  function draw() { list.replaceChildren(...data.roles.map(row)); }
-
-  async function refresh() {
-    try { data = await invoke('roles') || { roles: [], tried: [] }; } catch (e) { tell(e); }
-    draw();
+  /* a missing job with no line of its own, such as drawing: a line just for it, last */
+  function extra(m) {
+    const li = el('li', 'job');
+    li.dataset.role = m.job === 'Draws pictures' ? 'draw' : m.job;
+    const top = el('div', 'job-line');
+    const st = el('span', 'state');
+    st.append(el('span', 'dot'), el('span', 'words', ''));
+    top.append(el('span', 'job-name', m.job), el('span', 'model', ''), st, el('span', 'size', ''));
+    li.append(top);
+    gap(li, m);
+    return li;
   }
 
-  return { refresh };
+  /* `focus`: the job whose line takes the keys; else the keys stay where they were */
+  function draw(focus) {
+    const talk = data.roles.find(r => r.role === 'talk');
+    const lines = data.roles.map(r => line(r, talk));
+    const named = new Set(data.roles.map(r => NAME[r.role]));
+    // "Answers what you type" is always a line; the rest of the missing jobs come after
+    for (const m of now?.missing || []) if (!named.has(m.job)) lines.push(extra(m));
+    const a = list.contains(document.activeElement) ? document.activeElement : null;
+    const was = a && { role: a.closest('.job')?.dataset.role, option: a.classList.contains('option') ? a.dataset.id : null };
+    list.replaceChildren(...lines);
+    const job = list.querySelector(`.job[data-role="${CSS.escape(focus || was?.role || '')}"]`);
+    if (!job || (!focus && !was)) return;
+    const option = !focus && was.option && [...job.querySelectorAll('.option')].find(o => o.dataset.id === was.option);
+    (option || job.querySelector('.job-line'))?.focus();
+  }
+
+  async function refresh(focus) {
+    try { data = await invoke('roles') || { roles: [], tried: [] }; } catch (e) { tell(e); }
+    draw(focus);
+  }
+
+  /* arrows move between the jobs, and between the models in an open chooser */
+  list.addEventListener('keydown', e => {
+    const go = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[e.key];
+    if (go === undefined) return;
+    const inChooser = e.target.classList.contains('option');
+    const items = inChooser ? [...e.target.closest('.options').querySelectorAll('.option')] : [...list.querySelectorAll('button.job-line')];
+    const i = items.indexOf(e.target);
+    if (i < 0) return;
+    e.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, i + go))]?.focus();
+  });
+
+  return {
+    refresh,
+    /* the app's live picture: states, what is in use, what is missing, the memory free */
+    now(n) { now = n; draw(); },
+    /* the engine's own list, for states before the first picture */
+    models(m) { rows = m; draw(); },
+    focus() { list.querySelector('button.job-line')?.focus(); },
+    /* Esc: an open chooser closes, and its line keeps the keys; false when none is open */
+    close() {
+      if (!open) return false;
+      const role = open;
+      open = null;
+      draw(role);
+      return true;
+    },
+  };
 }
