@@ -116,6 +116,8 @@ Every conversation, picture and recording is a sheet: a folder under the app's d
 
 Picks Ask, Draw, Listen or Speak from input. Rules first, cheap and predictable: a dropped audio file is Listen, a dropped picture with words is Ask about it, a picture with "make it" style words is Edit; text that reads as a description of a scene is Draw; a question or instruction is Ask; "read this aloud" or a pasted long text with the Speak key is Speak. The guess is always shown, and Tab changes it. Later the quick model can break ties; never silently.
 
+In the dropdown today only two choices are shown, Ask and Draw, with one microphone for both. Listen is guessed: a dropped file, or a pasted path or `file://` address ending in an audio or video name, is written down, shown as "Writing down talk.mp4". Speak is no longer a choice: each answer has Read aloud, and a conversation started by voice answers aloud.
+
 ## 6. The look: Plotter
 
 The idea, one sentence: your computer does the work, so you see the work, drawn in pen, line by line.
@@ -129,7 +131,7 @@ The idea, one sentence: your computer does the work, so you see the work, drawn 
 - The horse. The presence is a horse traced from Muybridge's 1878 photographs of Sallie Gardner at a gallop (public domain, plate from Wikimedia Commons), rider removed, outline smoothed into the app's pen line, no fill. At rest it holds still mid-stride (frame 6) in black ink, like the photograph. When the machine works it runs in pen blue through nine frames of the real gait (frames 1 and 4 to 11; frames 2 and 3, where the legs fold together, trace as blobs and are left out), about 12 frames a second; with reduced motion it holds one frame. In the bar it is a solid silhouette in the bar's own colour, because an outline turns to scribble at 16 to 22 pixels. Small details, never more than one on a screen: while a picture is drawn, a faint hoofprint is pressed into the left margin for every tenth of the way. Nothing else in the app is horse-themed: no horse puns in buttons, no stable or rider metaphors in names, no brown palette. Mockup: `docs/design/mockups/horse.html`.
 - Checks: every UI change runs hallmark's `sloplint` (0 FAIL) and a screenshot review against the mockups.
 
-Screens (see mockups): dropdown at rest (last trace, one box, four quiet choices), working (hatching, time left, Stop), done (the result, Open, Again, Change it); full app with the stack of sheets, the sheet, the facts, and This computer (hardware in big numbers, each model with a pen fit bar, speed here, a plain suggestion).
+Screens (see mockups): dropdown at rest (last trace, one box with its microphone, two quiet choices: Ask and Draw), working (hatching, time left, Stop), done (the result, Open, Again, Change it); full app with the stack of sheets, the sheet, the facts, and This computer (hardware in big numbers, each model with a pen fit bar, speed here, a plain suggestion).
 
 ## 7. First run
 

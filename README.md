@@ -14,7 +14,7 @@ Super Power Horse reads your machine, fetches the right engine for it, finds the
 
 ## What works today
 
-Slices 1 to 5 and 7 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, Listen, Speak, your models in it, and the full app with every sheet.
+Slices 1 to 5 and 7 of 9, and the model half of slice 6: the engine, the local address, the dropdown, Draw, recordings into words, Read aloud, Talk, your models in it, and the full app with every sheet.
 
 <img src="docs/design/screens/dropdown-card.png" width="344" align="right" alt="The dropdown after a real answer from a local model: the question, the answer, the pen trace, and the horse standing still">
 
@@ -32,15 +32,17 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 <img src="docs/design/screens/dropdown-draw-pair.png" width="760" alt="Draw, for real on a 4 GB laptop: the sailing boat half hatched in pen at step 4 of 8, then the finished picture">
 
-**Draw.** Choose Draw, describe a picture, press Enter. The drawing engine (the official [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) build, fetched and checked the first time) draws it on your graphics card, and while it does, the sheet hatches the engine's own frames in pen, row by row, darker where the picture is darker; you watch the moon and the mast come up out of the lines. Then the picture itself, saved in `~/Pictures/Super Power Horse`, with Open and Again. A 768 x 768 picture takes about 40 seconds on a 4 GB laptop card; talk models step off the card while it draws, and the drawing engine leaves after five quiet minutes. From a script: `horse draw a red fox asleep in the snow`.
+**Draw.** Choose Draw, describe a picture (or say it into the microphone), press Enter. The drawing engine (the official [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) build, fetched and checked the first time) draws it on your graphics card, and while it does, the sheet hatches the engine's own frames in pen, row by row, darker where the picture is darker; you watch the moon and the mast come up out of the lines. Then the picture itself, saved in `~/Pictures/Super Power Horse`, with Open and Again. A 768 x 768 picture takes about 40 seconds on a 4 GB laptop card; talk models step off the card while it draws, and the drawing engine leaves after five quiet minutes. From a script: `horse draw a red fox asleep in the snow`.
 
-**Listen.** Choose Listen and drop a recording or a video on the panel, or paste where it is. Its words come back as plain text, piece by piece: long recordings are cut in their quiet moments so no word is split, and each piece goes to the speech model (Cohere Transcribe) on your own card. A 72 second video takes about 4 seconds. From a script: `horse listen talk.mp4`, which prints the words. Or press **Record** in Listen: a clock runs while the microphone is on, **Stop** writes down what you said, **Cancel** throws it away; the recording is private and deleted either way.
+**Recordings into words.** Drop a recording or a video on the panel, or paste where it is (a path or a `file://` address) and press Enter: it is seen to be a recording by its name, and the footer says "Writing down talk.mp4". Its words come back as plain text, piece by piece: long recordings are cut in their quiet moments so no word is split, and each piece goes to the speech model (Cohere Transcribe) on your own card. A 72 second video takes about 4 seconds. From a script: `horse listen talk.mp4`, which prints the words.
 
-**Speak.** Choose Speak, type something and press Enter to hear it; Stop cuts it off. From a script: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches the voice (270 MB) into `~/models/voices` and checks it. Long text is said sentence by sentence: the first one starts after about 3 seconds while the next is being made.
+**Read aloud.** Every answer has a small **Read aloud** under it; press it to hear that answer, press it again (or Stop) to stop. Nothing you type is read aloud unless you ask. From a script: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches the voice (270 MB) into `~/models/voices` and checks it. Long text is said sentence by sentence: the first one starts after about 3 seconds while the next is being made.
 
 <img src="docs/design/screens/dropdown-talk-live.png" width="560" alt="Talk, for real: a spoken question written down, its answer on the sheet and said out loud, and the microphone open again for the next turn">
 
-**Talk.** Press the microphone in the box (or Ctrl+Space) and say your question. The ring around it moves with your voice; stop talking and a moment later (1.2 s of quiet) it is written down and asked, like a typed question in the same conversation. The answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links. Press the microphone again or Enter to end your question sooner, Esc or Stop to throw it away. Press it while the answer is being said and the voice stops and it listens. **Keep talking** listens again after each answer, hands-free. A conversation started by voice keeps answering aloud until New, shown by the speaker beside New, which turns the voice off; typed questions are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 5 seconds after you stop talking; most of that is the 1.2 s of quiet that tells it you are done and the 1.4 s it takes to make the first sentence's voice.
+**Talk.** The box has one microphone, for Ask and for Draw. Press it (or Ctrl+Space) and speak. Thin pen lines in the box move with your voice; stop talking and a moment later (1.2 s of quiet) your words are written down. In Ask they are the question: the answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links, and the lines move with the voice. In Draw they are the picture, and it draws. Press the microphone again or Enter to end sooner, Esc or Stop to throw it away; press it while an answer is being said and the voice stops and it listens. A spoken conversation is hands-free, like a call: when the answer has been said it listens again by itself, until nothing is said for 8 seconds, or you type, press Esc, Stop or New. It never listens while a picture is drawn. Questions you type are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 5 seconds after you stop talking; most of that is the 1.2 s of quiet that tells it you are done and the 1.4 s it takes to make the first sentence's voice.
+
+**The conversation.** Every question and answer of the conversation, and the pictures drawn in it, stay on the sheet, newest at the bottom; scroll up to read and it leaves you there, with **Newest** to jump back. **New** clears it.
 
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
@@ -133,7 +135,7 @@ export ANTHROPIC_AUTH_TOKEN=<output of horse key>
 export ANTHROPIC_MODEL=talk
 ```
 
-Claude model names a tool sends on its own are answered by `talk`. `/v1/audio/speech` reads text aloud into a WAV with the Speak voice.
+Claude model names a tool sends on its own are answered by `talk`. `/v1/audio/speech` reads text aloud into a WAV with the same voice.
 
 Ask for a model by what it is for, not by its file name:
 
@@ -173,7 +175,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | | Slice | |
 |---|---|---|
 | ✓ | 1. Core and the local address | Talk, from the command line and any app |
-| ✓ | 2. The dropdown | A panel under your top bar: one box for Ask, Draw, Listen and Speak |
+| ✓ | 2. The dropdown | A panel under your top bar: one box for Ask and Draw, with one microphone |
 | ✓ | 3. Draw | Pictures with stable-diffusion.cpp, hatched in as they form |
 | ✓ | 4. Listen | Recordings and the microphone into words |
 | | 5. The full app | Every conversation, picture and recording as a sheet |
@@ -206,8 +208,8 @@ tools/check-listen.sh target/debug/horse    # a minute of speech (made with pipe
 tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the same, from the panel
 tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen, never out loud
 tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, streamed and through the anthropic SDK
-tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # Record from the panel, on a virtual microphone, never the room
-tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns, answered aloud into a stand-in player, heard back
+tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the microphone written down, on a virtual microphone, never the room
+tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns hands-free, answered aloud into a stand-in player, heard back, then the quiet end
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

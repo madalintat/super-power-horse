@@ -1,5 +1,5 @@
 #!/bin/sh
-# Talks to the panel for real, two turns hands-free (Keep talking), in an invisible
+# Talks to the panel for real, two turns hands-free (it listens again by itself), in an invisible
 # headless sway: each spoken question is played into a VIRTUAL microphone (never
 # the room), heard to its end by the silence after it, written down, answered by
 # a small talk model, and said back into a STAND-IN player that keeps the sound
@@ -58,7 +58,7 @@ for kind, key in (("source-outputs", "source"), ("sink-inputs", "sink")):
             print(b, names.get(s[key], s[key]))
 EOF
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
-export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk:2"
+export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk"
 unset WAYLAND_DISPLAY DISPLAY
 # its own settings, so it never fights a real horse for the port; a small talk model
 mkdir -p "$T/config/super-power-horse"
@@ -78,6 +78,8 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   played=0
   for i in $(seq 900); do
     n=$(grep -c "selftest: recording" "$T/horse.log" || true)
+    [ "$n" = 3 ] && [ ! -e "$T/listening.3" ] && date +%s.%N > "$T/listening.3"
+    grep -q "selftest: Failed Nothing was heard" "$T/horse.log" && [ ! -e "$T/quiet" ] && date +%s.%N > "$T/quiet"
     if [ "$n" -gt "$played" ] && [ "$played" -lt 2 ]; then
       played=$((played + 1)); sleep 0.5
       "$PW_PLAY" --target horse_check -P "{ node.dont-fallback = true }" "$T/q$played.wav" &
@@ -92,6 +94,10 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   ! grep -v "horse_check" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
   grep -q "pw-record horse_check_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
   [ "$(grep -c "selftest: said Done" "$T/horse.log")" = 2 ] || { echo "FAIL: two answers were not said"; tail -5 "$T/horse.log"; exit 1; }
+  # after the second answer it listened a third time by itself, and nothing said ended it
+  [ -e "$T/listening.3" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
+  echo "hands-free: listened again after the second answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.3")}") s"
+
   for i in $(seq 20); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
 ' "$T" "$BIN" "$OUT" "$PW_PLAY"
@@ -108,4 +114,4 @@ heard=$(TMPDIR="$T" "$BIN" listen "$T/answers.wav" 2>/dev/null)
 echo "the answers, heard back: $heard" | cut -c1-400
 echo "$heard" | grep -qi paris || { echo "FAIL: the first answer did not say Paris"; exit 1; }
 echo "$heard" | grep -qi rome || { echo "FAIL: the second answer did not say Rome"; exit 1; }
-echo "PASS: two spoken turns on a virtual microphone, answered aloud into a stand-in player, heard back"
+echo "PASS: two spoken turns hands-free on a virtual microphone, answered aloud into a stand-in player, heard back; the quiet third turn ended the listening"

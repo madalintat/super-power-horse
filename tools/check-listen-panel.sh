@@ -1,5 +1,6 @@
 #!/bin/sh
-# Writes down a real recording from the panel in an invisible headless sway:
+# Writes down a real recording from the panel in an invisible headless sway, its
+# path given in the box as a person would paste it (no button picks Listen):
 # the speech model answers piece by piece, the words come back, and Quit
 # leaves no engine.
 # usage: tools/check-listen-panel.sh <horse binary> <screenshot dir> <recording> <a word said in it>
