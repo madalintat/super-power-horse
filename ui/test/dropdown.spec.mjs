@@ -594,9 +594,10 @@ test('a recording whose path is pasted is written down, piece by piece, with no 
   assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse work');
   await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Piece', done: 2, total: 3 }));
   assert.equal(await p.locator('.foot .detail').innerText(), 'my talk.mp4, piece 2 of 3');
-  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Done', text: 'Hello <b>there</b>. **Not bold.**' }));
+  await p.evaluate(() => window.__ch.listen_file.onmessage({ kind: 'Done', text: 'Hello <b>there</b>. **Not bold.** ' + 'And more words. '.repeat(200) }));
   await p.waitForSelector('.foot .state:text("Written down")');
-  assert.equal(await p.locator('.answer').innerText(), 'Hello <b>there</b>. **Not bold.**', 'the words stay plain text');
+  assert.ok((await p.locator('.answer').innerText()).startsWith('Hello <b>there</b>. **Not bold.** And'), 'the words stay plain text');
+  assert.equal(await p.evaluate(() => document.querySelector('.sheet').scrollTop), 0, 'long words are shown from their start');
   assert.equal(await p.locator('.answer b').count(), 0);
   assert.equal(await p.locator('svg.horse').getAttribute('class'), 'horse rest');
   assert.ok(await p.locator('#fresh').isVisible(), 'New is the way back');
@@ -858,6 +859,7 @@ test('in Draw, the words said are the picture: it draws, with no voice and no li
   assert.equal(await page.locator('.foot .state').innerText(), 'Drawing');
   assert.equal(await page.locator('.asked').innerText(), 'a lighthouse on a cliff at dusk');
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Step', done: 3, total: 8 }));
+  assert.ok(await page.locator('.asked').isVisible() && await page.evaluate(() => document.querySelector('.sheet').scrollTop) === 0, 'the description stays in sight');
   await page.screenshot({ path: `${SHOTS}/dropdown-draw-by-voice.png` });
   await page.evaluate(() => window.__ch.draw.onmessage({ kind: 'Failed', text: 'Stopped.' }));
   await page.waitForTimeout(300);

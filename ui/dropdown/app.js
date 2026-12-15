@@ -125,7 +125,7 @@ async function poll() {
     readAloud(words, false, null);
   }
   // HORSE_SELFTEST=talk: talk hands-free, report each step, quit when nothing more is said
-  if (selftest?.startsWith('talk')) {
+  if (selftest === 'talk') {
     selftest = 'talking';
     talkPress();
   }
@@ -164,9 +164,10 @@ function archive() {
 }
 
 let stick = true;            // follow the newest words, unless the person scrolled up to read
+let anchor = 'end';          // an answer is followed as it is written; a picture or a recording's words from their start
 const behind = () => card.toggleAttribute('data-behind', !stick && sheet.scrollHeight > sheet.clientHeight + 24);
 function follow() {
-  if (stick) sheet.scrollTop = sheet.scrollHeight;
+  if (stick) sheet.scrollTop = anchor === 'start' ? turn.offsetTop - 24 : sheet.scrollHeight;
   behind();
 }
 sheet.addEventListener('scroll', () => {
@@ -179,6 +180,7 @@ $('#newest').addEventListener('click', () => { stick = true; follow(); });
 /* asking: a spoken question is answered aloud too, a typed one only in words */
 function send(q, spoken = false) {
   archive();
+  anchor = 'end';
   // whole turns only, oldest first, so it always starts with a question
   messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
@@ -276,7 +278,7 @@ function pickMode(m) {
 const drawing = setupDrawing({
   invoke, Channel, busy, foot, show,
   // a new picture, or Again, leaves the last one in the conversation above it
-  before: () => { archive(); pending = waitingFile = null; shelf.hide(); clearTrace(); },
+  before: () => { archive(); anchor = 'start'; pending = waitingFile = null; shelf.hide(); clearTrace(); },
   // the end-to-end check (HORSE_SELFTEST=draw:<description>): report each piece, quit when done
   onPiece: p => {
     if (selftest !== 'drawing') return;
@@ -342,6 +344,7 @@ function hear(path) {
 // `mic` only for the microphone check (HORSE_SELFTEST=record): the panel's microphone is Talk
 function writeDown(title, command, args, mic = false) {
   archive();
+  anchor = 'start';
   const me = { done: false, recording: false, mic, clock: null };
   hearing = me;
   pending = null;
@@ -644,6 +647,8 @@ addEventListener('keydown', e => {
   }
 });
 addEventListener('mousedown', e => { if (!card.contains(e.target)) hide(); });
+// put away by the hotkey or `horse toggle`, if the page is told
+document.addEventListener('visibilitychange', () => { if (document.hidden) handsFree = false; });
 addEventListener('focus', () => input.focus());
 
 /* the live strands: listening, speaking, or thinking and writing */

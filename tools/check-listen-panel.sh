@@ -34,7 +34,10 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   echo "words: $words" | cut -c1-400
   echo "$words" | grep -qi "$3" || { echo "FAIL: \"$3\" was said but not written down"; exit 1; }
   grep -q "selftest: piece 2 of" "$0/horse.log" || { echo "FAIL: a long recording should come in pieces"; exit 1; }
-  sleep 1
+  # the engine takes about 9 s to stop on this laptop
+  for i in $(seq 30); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done
+  mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-120)"; done
+  echo "engine gone after $i tries"
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
   echo "PASS: wrote down a recording from the panel, piece by piece, Quit left no engine"
 ' "$T" "$BIN" "$OUT" "$WORD"
