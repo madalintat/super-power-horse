@@ -130,6 +130,7 @@ export function setupDrawing({ invoke, Channel, busy, foot, show, before = () =>
   return {
     start,
     get active() { return !!me && !me.done; },
+    get path() { return me?.path; },
     stop() { if (me && !me.done) invoke('stop_draw'); },
     clear() { me = null; figure.hidden = true; delete card.dataset.kind; delete card.dataset.drawn; },
   };

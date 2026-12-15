@@ -577,6 +577,25 @@ test('done: the picture, saved, with Open and Again', async () => {
   assert.equal((await calls(page, 'draw'))[1][1].prompt, 'a red fox asleep in the snow');
 });
 
+test('only the last 3 pictures stay pictures; older ones are a line that opens the saved file', async () => {
+  const page = await drawing('picture 1');
+  const png = await PNG(page);
+  for (let i = 1; i <= 5; i++) {
+    if (i > 1) { await page.fill('#q', `picture ${i}`); await page.press('#q', 'Enter'); }
+    await page.waitForFunction(k => window.__calls.filter(c => c[0] === 'draw').length === k, i);
+    await page.evaluate(([p, k]) => window.__ch.draw.onmessage({ kind: 'Done', path: `/p/${k}.png`, image: p }), [png, i]);
+    await page.waitForSelector('.card[data-state="drawn"]');
+  }
+  // the newest is on the turn, 3 of the 4 above it are still pictures
+  assert.equal(await page.locator('.past .picture img').count(), 3);
+  assert.equal(await page.locator('.past img[src^="data:"]').count(), 3);
+  const old = page.locator('.past .picture-line');
+  assert.equal(await old.count(), 1);
+  assert.match(await old.innerText(), /Picture: picture 1/);
+  await old.locator('button').click();
+  assert.deepEqual((await calls(page, 'open_picture'))[0][1], { path: '/p/1.png' });
+});
+
 test('a picture that fails says why, and Stop stops it', async () => {
   const page = await drawing();
   await page.click('#stop');
