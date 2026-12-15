@@ -4,13 +4,15 @@
 const LEAD = String.raw`^(?:(?:ok(?:ay)?|now|and|so|hey|please)[\s,]+)*(?:(?:can|could|would|will) you\s+)?(?:please\s+)?`;
 const KIND = String.raw`(?:(?:a|an|the|some)\s+)?(?:picture|image|drawing|painting|sketch|illustration)s?\s+of\s+`;
 const DRAW = [
-  new RegExp(`${LEAD}(?:draw|paint|sketch|illustrate)\\b\\s*(?:me\\s+|us\\s+)?(?:${KIND})?(.+)$`, 'is'),
+  // "draw conclusions", "sketch out a plan", "draw up a contract" are not pictures
+  new RegExp(`${LEAD}(?:draw|paint|sketch)\\b(?!\\s+(?:out|up|conclusions?)\\b)\\s*(?:me\\s+|us\\s+)?(?:${KIND})?(.+)$`, 'is'),
   new RegExp(`${LEAD}(?:make|create|generate)\\s+(?:me\\s+|us\\s+)?${KIND}(.+)$`, 'is'),
 ];
 const SPEAK = new RegExp(`${LEAD}read\\s+(?:this|that|it)?\\s*(?:out\\s+loud|aloud)\\b[\\s:,.!?-]*(.*)$`, 'is');
-const QUESTION = /\?\s*$|^(?:what|how|why|who|where|when|which|is|are|do|does|did|can|could|would|will|should|tell me|describe|explain)\b/i;
+// in Draw, "what a beautiful sunset" is a picture: only a question mark makes it a question
+const QUESTION = /\?\s*$/;
 
-const subject = s => s.trim().replace(/[\s.!?,]+$/, '').replace(/,?\s+please$/i, '');
+const subject = s => s.trim().replace(/[\s.!?,]+$/, '').replace(/(?:^|,?\s+)please$/i, '');
 
 /** { mode: 'ask' | 'draw' | 'speak', text }: `text` is the picture's subject, or the words to read */
 export function guess(words, pick = 'ask') {
@@ -18,12 +20,11 @@ export function guess(words, pick = 'ask') {
   const drawn = DRAW.map(re => subject(t.match(re)?.[1] ?? '')).find(Boolean);
   if (pick === 'draw') return QUESTION.test(t) && !drawn ? { mode: 'ask', text: t } : { mode: 'draw', text: drawn || t };
   const read = t.match(SPEAK);
-  if (read) return { mode: 'speak', text: read[1].trim() };
+  if (read) return { mode: 'speak', text: subject(read[1]) };
   return drawn ? { mode: 'draw', text: drawn } : { mode: 'ask', text: t };
 }
 
-/** a question about the picture: it goes with the picture to the model that reads pictures */
-export function aboutPicture(q, pictureLast) {
-  return /\b(?:picture|image|drawing|painting|sketch|photo)s?\b|\b(?:describe|about|in|of)\s+(?:it|this|that)\b|\blooks?\s+like\b|\bdo you see\b/i.test(q)
-    || (pictureLast && /\b(?:it|this|that|you think)\b/i.test(q));
+/** a question about the picture: it names the picture, or how it looks, not just "it" or "this" */
+export function aboutPicture(q) {
+  return /\b(?:this|that|the|your|my)\s+(?:\w+\s+)?(?:picture|image|drawing|painting|sketch|photo)s?\b|\bdescribe\s+(?:it|this|that)\b|\blooks?\s+like\b|\b(?:it|this|that)\s+looks\b|\bcolou?rs?\b|\bsee\s+in\s+(?:it|this|that)\b/i.test(q);
 }

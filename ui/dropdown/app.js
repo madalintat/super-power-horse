@@ -287,7 +287,7 @@ function send(q, spoken = false) {
   archive();
   anchor = 'end';
   // a question about the conversation's picture goes with it to the model that reads pictures
-  const picture = messages.some(m => m[2]) && !!aboutPicture(q, messages.at(-1)?.[2]);
+  const picture = messages.some(m => m[2]) && aboutPicture(q);
   // whole turns only, oldest first, so it always starts with a question
   messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
@@ -473,7 +473,7 @@ input.addEventListener('input', () => {
 });
 
 /* the guess, for typed words: a small label says what Enter does when it is not the choice made,
-   and a click or Tab flips it back to the choice */
+   and a click or Alt+Enter flips it back to the choice (Tab moves on, as everywhere) */
 const SAYS = { ask: 'Ask it', draw: 'Draw it', speak: 'Read it aloud' };
 let flip = null;             // { from: what was guessed, to: what the person chose instead }
 function showGuess() {
@@ -490,7 +490,7 @@ function flipGuess() {
 }
 guessBtn.addEventListener('click', flipGuess);
 input.addEventListener('keydown', e => {
-  if (e.key === 'Tab' && !e.shiftKey && !guessBtn.hidden) { e.preventDefault(); flipGuess(); }
+  if (e.key === 'Enter' && e.altKey && !guessBtn.hidden) { e.preventDefault(); flipGuess(); }
 });
 
 /* "read this aloud": the words after it, or the newest answer */
@@ -819,6 +819,7 @@ $('#fresh').addEventListener('click', () => {
   if (hearing?.talk) hearing.finish(false);
   if (voiceTurn) invoke('stop_speaking');
   if (reading) quiet();
+  drawing.stop();
   drawing.clear();
   pending = waitingFile = null;
   messages = [];
@@ -895,7 +896,8 @@ $('#stop').addEventListener('click', () => {
 
 /* closing: Esc, or a click anywhere outside the card; a hidden panel never listens again */
 // put away: a turn still listening is thrown away, and nothing listens again
-const putAway = () => { handsFree = false; if (hearing?.talk) hearing.finish(false); };
+// a question waiting for the picture goes too: nothing is asked or said with the panel hidden
+const putAway = () => { handsFree = false; later = []; showLater(); if (hearing?.talk) hearing.finish(false); };
 const hide = () => { putAway(); invoke('hide_panel'); };
 window.__TAURI__.event?.listen('panel-hidden', putAway);
 addEventListener('keydown', e => {

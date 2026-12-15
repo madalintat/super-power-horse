@@ -220,6 +220,8 @@ pub fn draw(
         *shared.conversation.lock().unwrap() = None;
         drop(shared.realtime.lock().unwrap().take());
     }
+    // the conversation it is asked in: New while it draws must not take the picture
+    let drew_in = crate::sheets::conversation_id(&shared.conversation);
     shared.busy.fetch_add(1, Ordering::SeqCst);
     let a2 = app.clone();
     let (described, started) = (asked.unwrap_or(prompt.clone()), std::time::Instant::now());
@@ -230,6 +232,7 @@ pub fn draw(
                 Ok(png) => crate::sheets::keep_picture(
                     &horse_core::sheets::root(),
                     &a2.state::<Shared>().conversation,
+                    drew_in.clone(),
                     &described,
                     &png,
                     started,

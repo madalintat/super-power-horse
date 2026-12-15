@@ -1795,8 +1795,8 @@ test('a question after a failed picture is still answered, and the failure is on
   assert.match(await page.locator('.past .turn').last().innerText(), /The graphics card is too full/);
 });
 
-test('with no model that reads pictures, a question about the picture says so on the card and the footer', async () => {
-  const no = 'No model here reads pictures, so I cannot look at it. Choose one for Reads pictures in Models.';
+test('a question that fails says why on the card and the footer', async () => {
+  const no = 'Not ready yet.';
   const page = await drawing('a horse');
   await DONE_PIC(page);
   await page.waitForSelector('.card[data-state="drawn"]');
@@ -1810,15 +1810,40 @@ test('with no model that reads pictures, a question about the picture says so on
   assert.equal(await page.locator('.foot .detail').innerText(), no);
 });
 
-test('the guess: "draw me…" typed in Ask shows Draw it, Enter draws; Tab flips it back to Ask', async () => {
+test('New while a picture is drawn stops the drawing, so it never joins the new conversation', async () => {
+  const page = await drawing('a horse');
+  // New is hidden while it draws; the handler still must not leave a drawing running
+  await page.evaluate(() => document.querySelector('#fresh').click());
+  await page.waitForFunction(() => window.__calls.some(c => c[0] === 'stop_draw'));
+});
+
+test('a question waiting for the picture is dropped when the panel is put away', async () => {
+  const page = await drawing('a lighthouse');
+  await page.click('.pick:text("Ask")');
+  await page.fill('#q', 'Why are lighthouses striped?');
+  await page.press('#q', 'Enter');
+  await page.waitForFunction(() => window.__events?.['panel-hidden']);
+  await page.evaluate(() => window.__events['panel-hidden']({}));
+  assert.ok(await page.locator('.turn .later').isHidden());
+  await DONE_PIC(page);
+  await page.waitForTimeout(200);
+  assert.equal((await asks(page)).length, 0, 'not asked, nor said, with the panel hidden');
+});
+
+test('the guess: "draw me…" typed in Ask shows Draw it, Enter draws; Alt+Enter flips it back to Ask', async () => {
   const page = await open(READY);
   await page.waitForSelector('.foot .state:text("Ready")');
   assert.ok(!(await page.locator('#guess').isVisible()), 'nothing to say for a plain question');
+  assert.equal(await page.getAttribute('#guess', 'aria-live'), 'polite', 'a screen reader hears the guess change');
   await page.fill('#q', 'Draw me a picture of a horse');
   assert.equal(await page.locator('#guess').innerText(), 'Draw it');
-  await page.press('#q', 'Tab');
+  await page.press('#q', 'Alt+Enter');
   assert.equal(await page.locator('#guess').innerText(), 'Ask it');
-  assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'Tab stays in the box');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'q', 'Alt+Enter stays in the box');
+  assert.equal(await calls(page, 'draw').then(c => c.length), 0, 'Alt+Enter only flips');
+  await page.press('#q', 'Tab');
+  assert.notEqual(await page.evaluate(() => document.activeElement.id), 'q', 'Tab moves on, as everywhere');
+  await page.focus('#q');
   await page.click('#guess');
   assert.equal(await page.locator('#guess').innerText(), 'Draw it');
   await page.press('#q', 'Enter');
@@ -1829,7 +1854,7 @@ test('the guess: "draw me…" typed in Ask shows Draw it, Enter draws; Tab flips
   const p2 = await open({ ...READY, pieces: [...words('Hm.'), { kind: 'Done' }] });
   await p2.waitForSelector('.foot .state:text("Ready")');
   await p2.fill('#q', 'paint a sunset over the sea');
-  await p2.press('#q', 'Tab');
+  await p2.press('#q', 'Alt+Enter');
   await p2.press('#q', 'Enter');
   await p2.waitForFunction(() => window.__calls.some(c => c[0] === 'ask'));
   assert.equal((await calls(p2, 'draw')).length, 0, 'flipped to Ask: asked');
