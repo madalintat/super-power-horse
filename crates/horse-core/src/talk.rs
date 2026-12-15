@@ -50,6 +50,9 @@ const PAUSE_AFTER_CUT: usize = 25;
 const PAUSE_LONGEST: usize = 94;
 /// Speech for this long (128 ms) counts as having said something.
 const VOICED: usize = 4;
+/// Speech for less than this long in all (416 ms) is not a turn: a cough, a word
+/// from the next room. The listening goes on, and the turn starts after it.
+const MIN_SPEECH: usize = 13;
 /// The most audio the turn model reads.
 const LAST: usize = 8 * 16000;
 /// Speech over the app's voice for this long (96 ms) is the person cutting in.
@@ -90,6 +93,8 @@ pub struct Turn<'a> {
     /// Samples heard, and the one the person's turn starts at.
     heard: usize,
     start: usize,
+    /// The speech model's sureness summed over the chunks heard as speech.
+    sure_sum: f32,
 }
 
 impl<'a> Turn<'a> {
@@ -123,6 +128,7 @@ impl<'a> Turn<'a> {
             cut: false,
             heard: 0,
             start: 0,
+            sure_sum: 0.0,
         }
     }
 
@@ -211,6 +217,7 @@ impl<'a> Turn<'a> {
                 self.audio
                     .drain(..self.audio.len().saturating_sub(CUT_IN * CHUNK + BEFORE_CUT));
                 (self.chunks, self.voiced, self.in_speech) = (0, self.over, true);
+                self.sure_sum = self.over as f32 * p;
                 // the rest of what was read is already the person's turn
                 heard = Heard::CutIn;
                 continue;
@@ -219,6 +226,7 @@ impl<'a> Turn<'a> {
             self.in_speech = p >= 0.5 || (self.in_speech && p >= 0.35);
             if self.in_speech {
                 self.voiced += 1;
+                self.sure_sum += p;
                 self.pause = 0;
                 self.asked = false;
             } else if self.voiced >= VOICED {
@@ -230,11 +238,11 @@ impl<'a> Turn<'a> {
                 self.asked = true;
                 let from = self.audio.len().saturating_sub(LAST);
                 let f = judge.finished(&self.audio[from..]);
-                if f >= 0.5 {
+                if f >= 0.5 && self.enough() {
                     return Heard::Over;
                 }
             }
-            if self.pause >= PAUSE_LONGEST {
+            if self.pause >= PAUSE_LONGEST && self.enough() {
                 return Heard::Over;
             }
             if self.voiced < VOICED && self.chunks * CHUNK >= NOTHING * FRAME {
@@ -248,6 +256,17 @@ impl<'a> Turn<'a> {
         heard
     }
 
+    /// Over a pause: was there speech enough for a turn? If not, it is forgotten
+    /// and the turn starts again from here.
+    fn enough(&mut self) -> bool {
+        if self.voiced >= MIN_SPEECH {
+            return true;
+        }
+        (self.voiced, self.pause, self.asked, self.sure_sum) = (0, 0, false, 0.0);
+        self.start = self.heard;
+        false
+    }
+
     /// How loud the latest sound was, 0 to 1, for the meter.
     pub fn level(&self) -> f32 {
         self.level
@@ -258,6 +277,7 @@ impl<'a> Turn<'a> {
         if self.voice && !on {
             self.start = self.heard;
             (self.chunks, self.voiced, self.pause, self.in_speech) = (0, 0, 0, false);
+            self.sure_sum = 0.0;
         }
         self.voice = on && !self.cut;
     }
@@ -266,6 +286,61 @@ impl<'a> Turn<'a> {
     pub fn start(&self) -> usize {
         self.start
     }
+
+    /// How sure the speech model was, on average, while the person spoke: 0 to 1.
+    pub fn sure(&self) -> f32 {
+        if self.judge.is_none() || self.voiced == 0 {
+            return 1.0;
+        }
+        self.sure_sum / self.voiced as f32
+    }
+}
+
+/// What the page is told when the words heard were not speech.
+pub const MISHEARD: &str = "Didn't catch that.";
+
+/// Words a speech model writes from noise or from nothing at all.
+pub fn misheard(text: &str) -> bool {
+    const MADE_UP: &[&str] = &[
+        "thank you",
+        "thank you very much",
+        "thanks",
+        "thank you for watching",
+        "thanks for watching",
+        "you",
+        "bye",
+        "uh",
+        "um",
+        "uh huh",
+        "hmm",
+        "hm",
+        "mm",
+        "mhm",
+        "ah",
+        "oh",
+        "er",
+        "huh",
+        "blank_audio",
+        "music",
+        "silence",
+    ];
+    let words: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '_')
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let joined = words.join(" ");
+    let fillers = ["uh", "um", "hmm", "hm", "mm", "er", "ah", "oh"];
+    words.is_empty()
+        || MADE_UP.contains(&joined.as_str())
+        || words.iter().all(|w| fillers.contains(&w.as_str()))
+        // one phrase over and over: what a speech model loops on in noise
+        || (1..=words.len() / 3).any(|n| {
+            words.len().is_multiple_of(n) && words.chunks(n).all(|c| c == &words[..n])
+        })
 }
 
 impl Default for Turn<'_> {
@@ -320,7 +395,7 @@ impl Tail {
 pub const TURN_LONGEST: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Listens on `mic` until the turn is over, and says where in the recording
-/// the person's turn starts: once it was spoken and then finished (judged by
+/// the person's turn starts, and how sure the speech model was that it was speech: once it was spoken and then finished (judged by
 /// `judge`, or by its quiet without one), or as `ended` says (it waits a moment
 /// for the person to end it: true keeps the recording, false throws it away,
 /// None). `voice(false)` says whether the app's own voice is playing; while it
@@ -332,7 +407,7 @@ pub fn wait_turn(
     longest: std::time::Duration,
     judge: Option<&mut dyn Judge>,
     voice: &mut dyn FnMut(bool) -> bool,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<(usize, f32)>, String> {
     let mut turn = match judge {
         Some(j) => Turn::with(j),
         None => Turn::new(),
@@ -343,7 +418,7 @@ pub fn wait_turn(
     let opened = std::time::Instant::now();
     loop {
         if let Some(keep) = ended() {
-            return Ok(keep.then(|| turn.start()));
+            return Ok(keep.then(|| (turn.start(), turn.sure())));
         }
         let on = voice(false);
         if on {
@@ -353,7 +428,7 @@ pub fn wait_turn(
             }
         }
         if began.elapsed() > longest {
-            return Ok(Some(turn.start()));
+            return Ok(Some((turn.start(), turn.sure())));
         }
         turn.voice(on);
         let heard = turn.hear(&tail.read(mic.file()));
@@ -365,7 +440,7 @@ pub fn wait_turn(
             Heard::CutIn => {
                 voice(true);
             }
-            Heard::Over => return Ok(Some(turn.start())),
+            Heard::Over => return Ok(Some((turn.start(), turn.sure()))),
             Heard::Nothing => return Err("Nothing was heard.".into()),
         }
     }
@@ -813,6 +888,107 @@ mod tests {
     }
 
     #[test]
+    fn under_0_4_s_of_speech_is_not_a_turn_and_the_listening_goes_on() {
+        // a cough, a word from the next room: 0.3 s of speech, then quiet
+        let s = [tone(0.5, 0.0005), tone(0.3, 0.3), tone(9.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let (h, at) = run_with(&s, &mut j).unwrap();
+        assert_eq!(h, Heard::Nothing, "never Over: the blip is not a question");
+        assert!((7.9..=8.2).contains(&at), "gave up at {at} s");
+        // the blip, then a real question: the question is the turn, from its start
+        let s = [
+            tone(0.5, 0.0005),
+            tone(0.3, 0.3),
+            tone(1.5, 0.0005),
+            tone(1.0, 0.3),
+            tone(2.0, 0.0005),
+        ]
+        .concat();
+        let mut t = Turn::with(&mut j);
+        let over = s
+            .chunks(RATE / 10)
+            .find_map(|c| (t.hear(c) == Heard::Over).then_some(()));
+        assert!(over.is_some());
+        let start = t.start() as f32 / RATE as f32;
+        assert!(
+            (0.8..2.3).contains(&start),
+            "starts after the blip: {start}"
+        );
+    }
+
+    #[test]
+    fn how_sure_the_speech_model_was_is_kept_for_the_turn() {
+        struct Unsure;
+        impl Judge for Unsure {
+            fn reset(&mut self) {}
+            fn speech(&mut self, chunk: &[f32]) -> f32 {
+                if chunk.iter().any(|x| x.abs() > 0.1) {
+                    0.55
+                } else {
+                    0.05
+                }
+            }
+            fn finished(&mut self, _: &[f32]) -> f32 {
+                0.9
+            }
+        }
+        let s = [tone(0.3, 0.0005), tone(1.0, 0.3), tone(2.0, 0.0005)].concat();
+        let mut u = Unsure;
+        let mut t = Turn::with(&mut u);
+        assert!(s.chunks(1600).any(|c| t.hear(c) == Heard::Over));
+        assert!((0.5..0.6).contains(&t.sure()), "{}", t.sure());
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let mut t = Turn::with(&mut j);
+        assert!(s.chunks(1600).any(|c| t.hear(c) == Heard::Over));
+        assert!(t.sure() > 0.85, "{}", t.sure());
+        assert_eq!(Turn::new().sure(), 1.0, "no models: nothing to doubt");
+    }
+
+    #[test]
+    fn what_speech_models_make_up_from_noise_is_not_a_question() {
+        for junk in [
+            "",
+            "  ",
+            ".",
+            "...",
+            "?",
+            "Thank you.",
+            "Thank you for watching!",
+            "thanks for watching",
+            "you",
+            "You.",
+            "Uh.",
+            "Hmm...",
+            "Um, uh.",
+            "[BLANK_AUDIO]",
+            "(music)",
+            "Bye.",
+            "Thank you. Thank you. Thank you.",
+            "the the the the",
+            "I'm going to go to the store. I'm going to go to the store. I'm going to go to the store.",
+        ] {
+            assert!(misheard(junk), "{junk:?} should be dropped");
+        }
+        for real in [
+            "Yes.",
+            "What is the capital of France?",
+            "Draw me a picture of a horse.",
+            "What do you think about this picture?",
+            "Thank you, and what about Rome?",
+            "No, no, I meant the other one.",
+            "Describe it.",
+        ] {
+            assert!(!misheard(real), "{real:?} is speech");
+        }
+    }
+
+    #[test]
     fn the_level_follows_the_sound() {
         let mut t = Turn::new();
         t.hear(&tone(0.1, 0.0005));
@@ -1042,7 +1218,7 @@ mod tests {
             None,
             &mut |_| false,
         );
-        assert_eq!(keep, Ok(Some(0)));
+        assert_eq!(keep, Ok(Some((0, 1.0))));
         assert!(
             t.elapsed() < std::time::Duration::from_secs(4),
             "{:?}",
@@ -1122,7 +1298,7 @@ mod tests {
         );
         assert_eq!(
             keep,
-            Ok(Some(0)),
+            Ok(Some((0, 1.0))),
             "the quiet after the question ends the turn"
         );
         assert!(
