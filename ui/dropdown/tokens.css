@@ -9,6 +9,7 @@
   --color-ink-3: oklch(60% 0.008 260);
   --color-rule: oklch(90% 0.004 260);
   --color-pen: oklch(45% 0.2 264);
+  --color-pen-halo: oklch(45% 0.2 264 / .2);
   --color-shadow: oklch(20% 0.02 260 / .28);
   --color-clear: oklch(0% 0 0 / 0);
   --font-ui: "Rethink Sans", ui-sans-serif, sans-serif;

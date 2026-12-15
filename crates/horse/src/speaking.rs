@@ -1,9 +1,10 @@
-//! Speak in the panel: the words typed in the box, said out loud.
+//! Speak in the panel: the words typed in the box, or an answer to a spoken
+//! question, said out loud.
 use crate::app::Shared;
-use horse_core::{config, engines, machine, speak};
+use horse_core::{config, engines, machine, speak, talk};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 /// What the page hears about the words being said.
 #[derive(Serialize, Clone)]
@@ -23,16 +24,84 @@ pub fn say(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let shared = app.state::<Shared>();
     let stop = Arc::new(AtomicBool::new(false));
     {
+        let shared = app.state::<Shared>();
         let mut s = shared.speaking.lock().unwrap();
         if s.is_some() {
             return Err("Something is already being said. Wait for it, or stop it.".into());
         }
         *s = Some(stop.clone());
     }
-    shared.busy.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel();
+    for piece in speak::sentences(&text) {
+        let _ = tx.send(piece);
+    }
+    drop(tx);
+    voice(app, on, stop, rx, Some(text));
+    Ok(())
+}
+
+/// An answer said out loud while it is written: whole sentences go to the
+/// voice as soon as they are complete.
+pub struct Speaker {
+    spoken: talk::Spoken,
+    tx: Option<mpsc::Sender<String>>,
+}
+
+impl Speaker {
+    /// Starts the voice; anything still being said stops first (the newest answer wins).
+    pub fn start(app: tauri::AppHandle, on: tauri::ipc::Channel<Said>) -> Speaker {
+        use tauri::Manager;
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(old) = app
+            .state::<Shared>()
+            .speaking
+            .lock()
+            .unwrap()
+            .replace(stop.clone())
+        {
+            old.store(true, Ordering::SeqCst);
+        }
+        let (tx, rx) = mpsc::channel();
+        voice(app, on, stop, rx, None);
+        Speaker {
+            spoken: talk::Spoken::default(),
+            tx: Some(tx),
+        }
+    }
+
+    pub fn words(&mut self, words: &str) {
+        let pieces = self.spoken.push(words);
+        self.send(pieces);
+    }
+
+    /// The answer is over: the rest is said, then the voice ends.
+    pub fn end(&mut self) {
+        let pieces = self.spoken.finish();
+        self.send(pieces);
+        self.tx = None;
+    }
+
+    fn send(&self, pieces: Vec<String>) {
+        if let Some(tx) = &self.tx {
+            for p in pieces {
+                let _ = tx.send(p);
+            }
+        }
+    }
+}
+
+/// Says the sentences from `pieces` on a thread of its own; `kept` makes a Speak sheet when all was said.
+fn voice(
+    app: tauri::AppHandle,
+    on: tauri::ipc::Channel<Said>,
+    stop: Arc<AtomicBool>,
+    pieces: mpsc::Receiver<String>,
+    kept: Option<String>,
+) {
+    use tauri::Manager;
+    app.state::<Shared>().busy.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         let said = (|| {
@@ -50,21 +119,26 @@ pub fn say(
             let voice = speak::ensure_voice(&cfg.models_dir, &mut progress)?;
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
-            speak::speak(&tts, &voice, &text, std::path::Path::new("pw-play"), &stop)
+            speak::speak_from(&tts, &voice, pieces, &speak::player(), &stop)
         })();
-        if said.is_ok() {
+        if let (Ok(()), Some(text)) = (&said, kept) {
             let sheet = crate::sheets::finished(horse_core::sheets::Kind::Speak, &text, started);
             crate::sheets::keep(&sheet, &[]);
         }
         let s = app.state::<Shared>();
-        *s.speaking.lock().unwrap() = None;
+        {
+            // a newer voice may have taken the place already; it keeps it
+            let mut slot = s.speaking.lock().unwrap();
+            if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &stop)) {
+                *slot = None;
+            }
+        }
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match said {
             Ok(()) => Said::Done,
             Err(text) => Said::Failed { text },
         });
     });
-    Ok(())
 }
 
 #[tauri::command]

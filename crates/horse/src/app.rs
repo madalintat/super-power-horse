@@ -91,12 +91,15 @@ fn status(state: State<Shared>) -> Status {
     state.status.lock().unwrap().clone()
 }
 
-/// Asks the everyday model; the answer comes back piece by piece on `on`.
+/// Asks the everyday model; the answer comes back piece by piece on `on`,
+/// and is also said out loud as it comes when `speak` is set, with what the voice does on `voice`.
 /// Returns the id of the model that answers.
 #[tauri::command]
 fn ask(
     messages: Vec<(String, String)>,
     on: Channel<Piece>,
+    speak: Option<bool>,
+    voice: Channel<crate::speaking::Said>,
     state: State<Shared>,
     app: AppHandle,
 ) -> Result<String, String> {
@@ -118,11 +121,21 @@ fn ask(
     state.busy.fetch_add(1, Ordering::SeqCst);
     let (asked, answered_by, started) = (messages.clone(), model.clone(), Instant::now());
     let mut words = String::new();
+    let mut speaker =
+        (speak == Some(true)).then(|| crate::speaking::Speaker::start(app.clone(), voice));
     let asking = ask::ask(port, &key, "talk", messages, move |p| {
         if let Piece::Words(w) = &p {
             words.push_str(w);
+            if let Some(s) = speaker.as_mut() {
+                s.words(w);
+            }
         }
         let end = matches!(p, Piece::Done | Piece::Failed(_));
+        if end {
+            if let Some(s) = speaker.as_mut() {
+                s.end();
+            }
+        }
         let _ = on.send(p);
         if end {
             let s = app.state::<Shared>();
@@ -143,8 +156,12 @@ fn ask(
     Ok(model)
 }
 
+/// Stops the answer, and its voice with it.
 #[tauri::command]
 fn stop(state: State<Shared>) {
+    if let Some(s) = state.speaking.lock().unwrap().as_ref() {
+        s.store(true, Ordering::SeqCst);
+    }
     if let Some(a) = state.asking.lock().unwrap().take() {
         a.stop();
     }

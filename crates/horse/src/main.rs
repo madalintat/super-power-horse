@@ -182,7 +182,7 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
     let _ = ctrlc::set_handler(move || s2.store(true, std::sync::atomic::Ordering::SeqCst));
     match out {
         Some(file) => speak::synthesize_until(&tts, &voice, text, file, &stop),
-        None => speak::speak(&tts, &voice, text, std::path::Path::new("pw-play"), &stop),
+        None => speak::speak(&tts, &voice, text, &speak::player(), &stop),
     }
 }
 

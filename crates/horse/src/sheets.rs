@@ -165,7 +165,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let c = Mutex::new(None);
         let q1 = turn("user", "my secret");
-        keep_answer(d.path(), &c, std::slice::from_ref(&q1), "noted", "m", Instant::now());
+        keep_answer(
+            d.path(),
+            &c,
+            std::slice::from_ref(&q1),
+            "noted",
+            "m",
+            Instant::now(),
+        );
         let id = only_sheet(d.path()).id;
         forget(&c, &id);
         sheets::delete(d.path(), &id).unwrap();
@@ -183,7 +190,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let c = Mutex::new(None);
         let q1 = turn("user", "first");
-        keep_answer(d.path(), &c, std::slice::from_ref(&q1), "one", "m", Instant::now());
+        keep_answer(
+            d.path(),
+            &c,
+            std::slice::from_ref(&q1),
+            "one",
+            "m",
+            Instant::now(),
+        );
         sheets::delete(d.path(), &only_sheet(d.path()).id).unwrap();
         let asked = [q1, turn("assistant", "one"), turn("user", "second")];
         keep_answer(d.path(), &c, &asked, "two", "m", Instant::now());

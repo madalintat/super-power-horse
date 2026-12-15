@@ -30,8 +30,9 @@ body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-
 .answer { font-size: 16px; line-height: 1.55; }
 .ask { padding: var(--s3) var(--s4) var(--s4); }
 .card:not([data-state="rest"]) .ask { border-top: 1px solid var(--color-rule); }
+.line { display: flex; align-items: center; gap: var(--s2); }
 #q {
-  width: 100%; font: inherit; font-size: 20px; color: var(--color-ink); background: var(--color-clear);
+  flex: 1; min-width: 0; width: 100%; font: inherit; font-size: 20px; color: var(--color-ink); background: var(--color-clear);
   border: 0; padding: var(--s2) 0; caret-color: var(--color-pen); outline: none;
 }
 #q::placeholder { color: var(--color-ink-3); }
@@ -58,6 +59,28 @@ svg.work path { stroke: var(--color-pen); }
 .stop { display: none; }
 .card[data-state="asking"] .stop { display: inline-block; }
 .card[data-state="asking"] .picks { visibility: hidden; }
+/* Talk: the microphone in the box; pen blue while the machine listens or speaks */
+.mic {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
+  color: var(--color-ink-2); background: var(--color-clear); border: 1px solid var(--color-rule); border-radius: 50%;
+  transition: box-shadow .1s linear;
+}
+.mic svg, .voice svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.mic:hover { color: var(--color-ink); background: var(--color-desk); }
+.mic:active { transform: translateY(1px); }
+.mic:focus-visible, .voice:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
+.card[data-mode]:not([data-mode="ask"]) .mic { display: none; }
+.card[data-talk] .mic { color: var(--color-paper); background: var(--color-pen); border-color: var(--color-pen); }
+.card[data-talk="listening"] .mic { box-shadow: 0 0 0 calc(2px + var(--level, 0) * 8px) var(--color-pen-halo); }
+.card[data-talk] .stop { display: inline-block; }
+.keep { margin-left: auto; }
+.card[data-mode]:not([data-mode="ask"]) .keep { display: none; }
+.card[data-state="asking"] .keep { visibility: visible; }
+.voice { display: none; place-items: center; padding: var(--s1) var(--s2); }
+.card[data-voice] .voice { display: inline-grid; }
+.voice .mute, .card[data-voice="off"] .voice .waves { display: none; }
+.card[data-voice="off"] .voice .mute { display: inline; }
+.card[data-talk] :is(#sheets, #models) { display: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
 /* views: ask (sheet and box) or models (the shelf) */
 .shelf { display: none; flex-direction: column; min-height: 0; flex: 0 1 auto; }

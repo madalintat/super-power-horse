@@ -38,6 +38,10 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 **Speak.** Choose Speak, type something and press Enter to hear it; Stop cuts it off. From a script: `horse speak Good morning` says the words out loud, and `horse speak -o hello.wav Good morning` writes them into a sound file instead (it never replaces a file that is already there). The voice is Kokoro, made by the same llama.cpp engine, on the processor so the graphics card stays free; the first time, it fetches the voice (270 MB) into `~/models/voices` and checks it. Long text is said sentence by sentence: the first one starts after about 3 seconds while the next is being made.
 
+<img src="docs/design/screens/dropdown-talk-live.png" width="560" alt="Talk, for real: a spoken question written down, its answer on the sheet and said out loud, and the microphone open again for the next turn">
+
+**Talk.** Press the microphone in the box (or Ctrl+Space) and say your question. The ring around it moves with your voice; stop talking and a moment later (1.2 s of quiet) it is written down and asked, like a typed question in the same conversation. The answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links. Press the microphone again or Enter to end your question sooner, Esc or Stop to throw it away. Press it while the answer is being said and the voice stops and it listens. **Keep talking** listens again after each answer, hands-free. A conversation started by voice keeps answering aloud until New, shown by the speaker beside New, which turns the voice off; typed questions are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 5 seconds after you stop talking; most of that is the 1.2 s of quiet that tells it you are done and the 1.4 s it takes to make the first sentence's voice.
+
 **Your models.** Press **Models** and every model on the computer is listed: its size, the context it runs with, whether it reads pictures or hears speech, what it is used for (Ask, Quick, Careful, Pictures), and whether it is on the graphics card right now. Loading is shown live, percent by percent, and the horse gallops while it happens. Open a model to load it, unload it, or make it the one Ask uses; the choice counts at once and is remembered.
 
 **Getting more.** **Get more** shows what is popular on Hugging Face, or finds what you type, and says for each how it fits this computer: fast on your card, slower from memory, or too big. Download picks the right size by itself, shows progress, can be stopped, checks every file against the fingerprint Hugging Face publishes, and adds the model to the engine when it is done. It never replaces a file that is already there.
@@ -148,7 +152,8 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
  your apps ──▶ horse gateway ──▶ llama.cpp engine ──▶ your models
  (any OpenAI    127.0.0.1:4321     official build,      ~/models
   client)       key, names,        its own secret key,
-                streaming          one model on the card
+                streaming          one talk model on the card,
+                                   the speech model beside it on the processor
 ```
 
 - **Machine.** Reads the graphics cards from the kernel and `nvidia-smi`, the memory, and what other programs already hold on the card. Sorts the computer into a class (`gpu4`, `gpu8`, `gpu12plus`, `cpu8`, `cpu16plus`).
@@ -190,8 +195,8 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 171 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown page, 52 tests in a real browser
+cargo test --workspace                          # 223 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 78 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
@@ -202,6 +207,7 @@ tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse 
 tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen, never out loud
 tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, streamed and through the anthropic SDK
 tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # Record from the panel, on a virtual microphone, never the room
+tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns, answered aloud into a stand-in player, heard back
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

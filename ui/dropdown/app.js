@@ -124,6 +124,13 @@ async function poll() {
     pickMode('speak');
     say(words);
   }
+  // HORSE_SELFTEST=talk:<turns>: talk that many turns hands-free, report each step, quit
+  if (selftest?.startsWith('talk:')) {
+    turnsLeft = Number(selftest.slice(5));
+    selftest = 'talking';
+    if (turnsLeft > 1) $('#keep').click();
+    talkPress();
+  }
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
@@ -141,7 +148,9 @@ async function poll() {
 }
 
 /* asking */
-function send(q) {
+function send(q, spoken = false) {
+  // a conversation started by voice is answered aloud until New, or until the voice is turned off
+  if (spoken && voice === null) setVoice(true);
   // whole turns only, oldest first, so it always starts with a question
   messages = [...messages, ['user', q]].slice(-(MAX_TURNS * 2 - 1));
   asked.textContent = q;
@@ -166,7 +175,35 @@ function send(q) {
     }
     finish(me, piece.kind === 'Failed' ? piece.text : null);
   };
-  invoke('ask', { messages: messages.slice(), on }).then(m => { me.model = m || ''; }, e => finish(me, String(e)));
+  const aloud = voice === true;
+  if (aloud) voiceTurn = me;
+  const said = new Channel();
+  said.onmessage = v => {
+    if (me !== voiceTurn) return;
+    if (v.kind === 'Waiting') return foot('Speaking', v.text);
+    if (v.kind === 'Speaking') {
+      me.speaking = true;
+      busy('speak', true);
+      setTalk('speaking');
+      if (me.done) foot('Speaking', me.model);
+      if (selftest === 'talking') invoke('selftest_step', { step: 'speaking' });
+      return;
+    }
+    voiceTurn = null;
+    busy('speak', false);
+    setTalk(null);
+    if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
+    else if (me.done && !me.stopped) foot('Done', me.model);
+    if (selftest === 'talking') {
+      invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''}` });
+      if (--turnsLeft <= 0) {
+        keepOn(false);
+        setTimeout(() => invoke('selftest_step', { step: 'quit' }), 2000);
+      }
+    }
+    if (v.kind === 'Done' && keepTalking) listenTurn();
+  };
+  invoke('ask', { messages: messages.slice(), on, speak: aloud, voice: said }).then(m => { me.model = m || ''; }, e => finish(me, String(e)));
 }
 
 function finish(me, error) {
@@ -179,8 +216,9 @@ function finish(me, error) {
   busy('answer', false);
   if (error) {
     foot('Stopped', error);
+    if (selftest === 'talking') invoke('selftest_step', { step: `Failed ${error}` }).then(() => invoke('selftest_step', { step: 'quit' }));
   } else {
-    foot(me.stopped ? 'Stopped' : 'Done', me.model || '');
+    foot(me.stopped ? 'Stopped' : me === voiceTurn && me.speaking ? 'Speaking' : 'Done', me.model || '');
     const seed = (me.words.length * 7919 + Date.now()) % 100000;
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
@@ -213,6 +251,7 @@ const drawing = setupDrawing({
 
 $('.ask').addEventListener('submit', e => {
   e.preventDefault();
+  if (hearing?.talk) return hearing.finish(true);
   const q = input.value.trim();
   if (!q || card.dataset.state === 'asking' || drawing.active) return;
   if (mode === 'listen') {
@@ -333,6 +372,118 @@ function writeDown(title, command, args, mic = false) {
   };
   invoke(command, { ...args, on }).catch(e => end(null, String(e)));
 }
+/* Talk: say a question, hear the answer said back */
+const micBtn = $('#mic'), keepBtn = $('#keep'), voiceBtn = $('#voice');
+let voice = null;            // this conversation's voice: null (never spoken in), true, or false (turned off)
+let voiceTurn = null;        // the answer being said out loud
+let keepTalking = false;     // listen again when an answer has been said
+let turnsLeft = 0;           // the talk check's turns
+function setTalk(s) {
+  if (s) card.dataset.talk = s; else delete card.dataset.talk;
+  micBtn.setAttribute('aria-pressed', String(s === 'listening'));
+}
+function setVoice(v) {
+  voice = v;
+  if (v === null) delete card.dataset.voice; else card.dataset.voice = v ? 'on' : 'off';
+  voiceBtn.setAttribute('aria-pressed', String(!!v));
+  voiceBtn.setAttribute('aria-label', v ? 'Voice on' : 'Voice off');
+  voiceBtn.title = v ? 'Answers in this conversation are said out loud. Press to turn the voice off.' : 'The voice is off. Press to hear the answers again.';
+}
+function keepOn(on) {
+  keepTalking = on;
+  keepBtn.setAttribute('aria-pressed', String(on));
+}
+function talkPress() {
+  if (hearing?.talk) return hearing.finish(true);  // pressed again: that was the question
+  if (hearing || drawing.active || speakingNow) return;
+  if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
+  // barge in: whatever is being written or said stops, and it listens
+  if ((current && !current.done) || voiceTurn) {
+    invoke('stop');
+    if (current && !current.done) { current.stopped = true; finish(current, null); }
+    voiceTurn = null;
+    busy('speak', false);
+  }
+  listenTurn();
+}
+function listenTurn() {
+  const me = { talk: true, done: false, recording: false, opened: false, cancelled: false, clock: null };
+  hearing = me;
+  pending = waitingFile = null;
+  drawing.clear();
+  shelf.hide();
+  busy('listen', true);
+  setTalk('listening');
+  foot('Listening', 'Opening the microphone');
+  const quiet = () => { clearInterval(me.clock); me.recording = false; card.style.removeProperty('--level'); };
+  const end = (text, error) => {
+    if (me.done || me !== hearing) return;
+    me.done = true;
+    quiet();
+    hearing = null;
+    busy('listen', false);
+    if (card.dataset.talk !== 'speaking') setTalk(null);
+    if (selftest === 'talking') {
+      invoke('selftest_step', { step: error ? `Failed ${error}` : `heard ${text}` });
+      if (error || !text) setTimeout(() => invoke('selftest_step', { step: 'quit' }), 1000);
+    }
+    if (me.cancelled) return foot('Ready', 'Ask anything');
+    if (error) return foot('Not heard', error);
+    if (!text) return foot('Not heard', 'No speech was heard.');
+    send(text, true);
+  };
+  me.finish = keep => {
+    if (keep) {
+      if (!me.recording) return;
+      quiet();
+      setTalk('hearing');
+      foot('Listening', 'Writing down what you said');
+      return invoke('finish_record', { keep: true });
+    }
+    me.cancelled = true;
+    quiet();
+    setTalk(null);
+    foot('Ready', 'Ask anything');
+    invoke('finish_record', { keep: false });
+  };
+  const on = new Channel();
+  on.onmessage = p => {
+    if (me !== hearing) return;
+    if (p.kind === 'Recording') {
+      me.opened = true;
+      if (me.cancelled) return;
+      me.recording = true;
+      const t0 = Date.now();
+      const tick = () => {
+        const s = Math.floor((Date.now() - t0) / 1000);
+        foot('Listening', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+      };
+      tick();
+      me.clock = setInterval(tick, 250);
+      if (selftest === 'talking') invoke('selftest_step', { step: 'recording' });
+      return;
+    }
+    if (p.kind === 'Level') return card.style.setProperty('--level', p.level.toFixed(2));
+    if (p.kind === 'Piece') {
+      quiet();
+      setTalk('hearing');
+      return foot('Listening', 'Writing down what you said');
+    }
+    end(p.kind === 'Done' ? p.text : null, p.kind === 'Failed' ? p.text : null);
+  };
+  invoke('record', { on, talk: true }).catch(e => end(null, String(e)));
+}
+micBtn.addEventListener('click', talkPress);
+keepBtn.addEventListener('click', () => keepOn(!keepTalking));
+voiceBtn.addEventListener('click', () => {
+  setVoice(!voice);
+  if (voice || !voiceTurn) return;
+  invoke('stop_speaking');
+  voiceTurn = null;
+  busy('speak', false);
+  if (card.dataset.talk === 'speaking') setTalk(null);
+});
+
 function pickMode(m) {
   document.querySelector(`.pick[data-mode="${m}"]`)?.click();
 }
@@ -392,6 +543,8 @@ $('#record').addEventListener('click', () => {
 $('#cancel').addEventListener('click', () => hearing?.finish(false));
 
 $('#fresh').addEventListener('click', () => {
+  if (voiceTurn) invoke('stop_speaking');
+  setVoice(null);
   drawing.clear();
   pending = waitingFile = null;
   messages = [];
@@ -435,6 +588,16 @@ const first = setupFirstRun({
 shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
+  if (hearing?.talk) return hearing.finish(false);
+  if (voiceTurn) {
+    // the app stops the voice with the words
+    voiceTurn = null;
+    busy('speak', false);
+    setTalk(null);
+    invoke('stop');
+    if (current && !current.done) { current.stopped = true; finish(current, null); }
+    return foot('Stopped', current?.model || '');
+  }
   if (drawing.active) return drawing.stop();
   if (speakingNow) return invoke('stop_speaking');
   if (hearing?.recording) return hearing.finish(true);
@@ -448,7 +611,15 @@ $('#stop').addEventListener('click', () => {
 });
 
 /* closing: Esc, or a click anywhere outside the card */
-addEventListener('keydown', e => { if (e.key === 'Escape' && !shelf.back()) invoke('hide_panel'); });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && hearing?.talk) return hearing.finish(false);
+  if (e.key === 'Escape' && !shelf.back()) invoke('hide_panel');
+  if (e.code === 'Space' && e.ctrlKey && card.dataset.view === 'ask') {
+    e.preventDefault();
+    if (mode !== 'ask') pickMode('ask');
+    talkPress();
+  }
+});
 addEventListener('mousedown', e => { if (!card.contains(e.target)) invoke('hide_panel'); });
 addEventListener('focus', () => input.focus());
 

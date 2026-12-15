@@ -13,6 +13,10 @@ use std::sync::Arc;
 pub enum Heard {
     /// The microphone is on.
     Recording,
+    /// How loud it is right now, 0 to 1 (while talking).
+    Level {
+        level: f32,
+    },
     Piece {
         done: usize,
         total: usize,
@@ -131,8 +135,15 @@ fn keep_words(
 const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Records the microphone until `finish_record`; then, if kept, writes it down like a file.
+/// With `talk` it also ends by itself once something was said and then it went
+/// quiet, and the words are a question for Ask rather than a sheet of their own.
 #[tauri::command]
-pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(), String> {
+pub fn record(
+    on: tauri::ipc::Channel<Heard>,
+    talk: Option<bool>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let talk = talk == Some(true);
     use tauri::Manager;
     let shared = app.state::<Shared>();
     let stop = Arc::new(AtomicBool::new(false));
@@ -154,10 +165,26 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
         let words = listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref())
             .and_then(|mic| {
                 let _ = on.send(Heard::Recording);
-                // ended by finish_record, or by itself after LONGEST; a closed channel is a cancel
-                let keep = keep_rx
-                    .recv_timeout(LONGEST)
-                    .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout));
+                // ended by finish_record, or by itself (after LONGEST, or in talk when you
+                // have gone quiet); a closed channel is a cancel
+                let keep = if talk {
+                    let tick = std::time::Duration::from_millis(100);
+                    horse_core::talk::wait_turn(
+                        &mic,
+                        &mut || match keep_rx.recv_timeout(tick) {
+                            Ok(k) => Some(k),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(_) => Some(false),
+                        },
+                        &mut |level| {
+                            let _ = on.send(Heard::Level { level });
+                        },
+                    )?
+                } else {
+                    keep_rx
+                        .recv_timeout(LONGEST)
+                        .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout))
+                };
                 // decided: a Cancel from now on stops the writing down instead (finish_record)
                 app.state::<Shared>().recorder.lock().unwrap().take();
                 if !keep {
@@ -175,7 +202,9 @@ pub fn record(on: tauri::ipc::Channel<Heard>, app: tauri::AppHandle) -> Result<(
                     &stop,
                 )
             });
-        keep_words(&app, "From the microphone", &words, started);
+        if !talk {
+            keep_words(&app, "From the microphone", &words, started);
+        }
         let s = app.state::<Shared>();
         *s.recorder.lock().unwrap() = None;
         *s.listening.lock().unwrap() = None;
