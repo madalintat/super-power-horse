@@ -56,7 +56,9 @@ function foot(state, detail = '') {
   paint();
 }
 function paint() {
-  const machine = line && line.level !== 'rest' && !PAGE_KNOWS.has(line.state);
+  // work always comes first; a failure only when the page has nothing of its own to say
+  const atRest = card.dataset.state === 'rest' && card.dataset.view !== 'first';
+  const machine = line && !PAGE_KNOWS.has(line.state) && (line.level === 'work' || (line.level === 'fail' && atRest));
   let [s, d] = machine ? [line.state, line.detail] : own;
   if (!machine && line && s === 'Ready' && status.kind === 'Ready') d = line.detail;
   // the states check (HORSE_SELFTEST=states:<question>) hears every change of the footer
@@ -72,9 +74,13 @@ function show(s) {
 }
 
 /* the engine's state: looked at when it changes, never polled at rest */
+let retry = null;            // one look again after the answer, however often the engine changes meanwhile
 async function poll(st = status) {
   status = st;
-  if (card.dataset.state === 'asking') return setTimeout(() => poll(status), 2000);
+  if (card.dataset.state === 'asking') {
+    retry ??= setTimeout(() => { retry = null; poll(status); }, 2000);
+    return;
+  }
   const was = lastKind;
   lastKind = status.kind;
   if (status.kind === 'Starting') {

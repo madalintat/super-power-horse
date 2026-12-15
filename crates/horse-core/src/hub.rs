@@ -276,6 +276,32 @@ fn fetcher() -> ureq::Agent {
         .build()
 }
 
+/// The files being fetched right now: two fetches of one file would share its `.part`.
+static FETCHING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FETCHED: std::sync::Condvar = std::sync::Condvar::new();
+
+pub(crate) struct Claim(PathBuf);
+
+/// Waits until nobody else fetches `dest`, then holds it until dropped.
+pub(crate) fn claim(dest: &Path) -> Claim {
+    let mut f = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    while f.iter().any(|p| p == dest) {
+        f = FETCHED.wait(f).unwrap_or_else(|e| e.into_inner());
+    }
+    f.push(dest.to_path_buf());
+    Claim(dest.to_path_buf())
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        FETCHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p != &self.0);
+        FETCHED.notify_all();
+    }
+}
+
 /// Fetches `url` to `dest` through `<dest>.part`, carrying on from a part an
 /// earlier try left behind. The part becomes `dest` only when its SHA-256
 /// matches; a damaged one is removed, a stopped or broken-off one is kept for
@@ -291,6 +317,13 @@ pub(crate) fn fetch(
     on: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    let _one = claim(dest);
+    // fetched whole by the one this waited for (it is renamed into place only once checked)
+    if std::fs::metadata(dest).is_ok_and(|m| m.len() == size) {
+        *done += size;
+        on(*done, total);
+        return Ok(());
+    }
     let mut part = dest.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -400,6 +433,33 @@ mod tests {
             size: (gb * GIB as f64) as u64,
             sha256: "x".into(),
         }
+    }
+
+    #[test]
+    fn a_second_fetch_of_the_same_file_waits_and_takes_the_first_ones_file() {
+        // Read aloud's first Kokoro and "Get Kokoro" at once: one download, the other waits
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("voice.gguf");
+        let held = claim(&dest);
+        let dest2 = dest.clone();
+        let second = std::thread::spawn(move || {
+            let mut done = 0;
+            fetch(
+                "http://127.0.0.1:9/nothing",
+                4,
+                "x",
+                &dest2,
+                &mut done,
+                4,
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+            .map(|_| done)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(&dest, b"good").unwrap();
+        drop(held);
+        assert_eq!(second.join().unwrap(), Ok(4));
     }
 
     #[test]

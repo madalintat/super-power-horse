@@ -112,6 +112,10 @@ fn draw_one(
         ))?;
         let m = machine::detect();
         drawer(Some(status::Drawer::Starting));
+        if !engines::sd_ready(&m) {
+            // it may wait here for a download already under way ("Get the drawing engine")
+            on(waiting("Getting the drawing engine"));
+        }
         let mut fetching: Option<status::Downloading> = None;
         let bin = engines::ensure_sd(
             &m,

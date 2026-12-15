@@ -1639,3 +1639,39 @@ test('nothing is polled at rest: the page asks the app nothing while nothing cha
   assert.deepEqual(after.slice(before.length), [], 'no calls at rest');
   assert.equal(after.filter(c => c === 'status').length, 1, 'the engine state is looked at once, then pushed');
 });
+
+test('a failure the machine reports waits for the page to be at rest: never over the first-run sheet or a new question', async () => {
+  const page = await open({ ...NO_MODELS });
+  await page.waitForSelector('.card[data-view="first"]');
+  await page.waitForFunction(() => window.__ch.now);
+  const fail = { state: 'Could not start', detail: 'No models found', level: 'fail', text: 'Could not start: No models found' };
+  await push(page, { engine: { kind: 'Failed', text: 'No models found in /home/x/models.' }, line: fail });
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.foot .state').innerText(), 'No models yet');
+
+  const asking = await open({ ...READY, pieces: [] });
+  await asking.waitForSelector('.foot .state:text("Ready")');
+  await asking.waitForFunction(() => window.__ch.now);
+  await push(asking, { line: LINE('Could not load', 'bad', 'fail') });
+  await asking.waitForSelector('.foot .state:text("Could not load")');
+  await asking.fill('#q', 'Another question, another model');
+  await asking.press('#q', 'Enter');
+  await asking.waitForTimeout(300);
+  assert.equal(await asking.locator('.foot .state').innerText(), 'Thinking');
+});
+
+test('while an answer is written, the engine changing waits in one retry, not one per change', async () => {
+  const page = await open({ ...READY, pieces: [] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  await page.fill('#q', 'Hello?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Thinking")');
+  await page.evaluate(() => {
+    window.__retries = 0;
+    const st = window.setTimeout;
+    window.setTimeout = (f, ms, ...a) => { if (ms === 2000) window.__retries++; return st(f, ms, ...a); };
+  });
+  for (const t of ['a', 'b', 'c', 'd']) await push(page, { engine: { kind: 'Starting', text: t } });
+  assert.equal(await page.evaluate(() => window.__retries), 1);
+});

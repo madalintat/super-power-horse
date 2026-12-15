@@ -438,9 +438,16 @@ pub enum Fetch {
 #[tauri::command]
 pub fn download(repo: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), String> {
     let name = format!("Downloading {}", repo.rsplit('/').next().unwrap_or(&repo));
-    fetch_then_restart(app, on, name, move |vram, ram, dir, progress, stop| {
-        hub::plan(&repo, vram, ram).and_then(|p| hub::download(&p, dir, progress, stop).map(|_| ()))
-    })
+    fetch_then_restart(
+        app,
+        on,
+        name,
+        true,
+        move |vram, ram, dir, progress, stop| {
+            hub::plan(&repo, vram, ram)
+                .and_then(|p| hub::download(&p, dir, progress, stop).map(|_| ()))
+        },
+    )
 }
 
 /// Runs a download on its own thread with progress on `on`, then restarts the
@@ -449,6 +456,7 @@ fn fetch_then_restart(
     app: AppHandle,
     on: Channel<Fetch>,
     name: String,
+    restart: bool,
     job: impl FnOnce(u64, u64, &Path, &mut dyn FnMut(u64, u64), &AtomicBool) -> Result<(), String>
         + Send
         + 'static,
@@ -480,8 +488,11 @@ fn fetch_then_restart(
         match result {
             Ok(_) => {
                 let _ = on.send(Fetch::Done);
-                if let Some(tx) = shared.engine.lock().unwrap().as_ref() {
-                    let _ = tx.send(Msg::Restart);
+                // only a model the engine runs needs it started again (that stops what it is doing)
+                if restart {
+                    if let Some(tx) = shared.engine.lock().unwrap().as_ref() {
+                        let _ = tx.send(Msg::Restart);
+                    }
                 }
             }
             Err(text) => {
@@ -511,7 +522,8 @@ pub fn get_model(id: String, on: Channel<Fetch>, app: AppHandle) -> Result<(), S
         .find(|e| e.id == id)
         .ok_or_else(|| format!("There is no model called \"{id}\" in the catalog."))?;
     let name = format!("Downloading {}", entry.name);
-    fetch_then_restart(app, on, name, move |_, _, dir, progress, stop| {
+    let restart = catalog::in_engine(entry);
+    fetch_then_restart(app, on, name, restart, move |_, _, dir, progress, stop| {
         catalog::download(&[entry], dir, progress, stop)
     })
 }
@@ -643,9 +655,13 @@ pub fn get_pack(which: String, on: Channel<Fetch>, app: AppHandle) -> Result<(),
         "talk" => (catalog::just_talk(class), "Downloading a quick model"),
         _ => return Err(format!("There is no pack called \"{which}\".")),
     };
-    fetch_then_restart(app, on, name.into(), move |_, _, dir, progress, stop| {
-        catalog::download(&entries, dir, progress, stop)
-    })
+    fetch_then_restart(
+        app,
+        on,
+        name.into(),
+        true,
+        move |_, _, dir, progress, stop| catalog::download(&entries, dir, progress, stop),
+    )
 }
 
 #[tauri::command]

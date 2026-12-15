@@ -108,11 +108,46 @@ pub fn last_error(log: &str) -> Option<String> {
         start -= 1;
     }
     let text = lines[start].split_once(" E ")?.1.trim();
+    // the part of the engine that said it, `srv    load_model: `, is not for people
+    let text = match text.split_once("  ") {
+        Some((part, rest)) if !part.contains(' ') => rest.trim(),
+        _ => text,
+    };
     let text = match text.split_once(": ") {
         Some((who, rest)) if !who.contains(' ') => rest,
         _ => text,
     };
     Some(text.trim().to_string())
+}
+
+/// The engine's words for what went wrong after byte `from` of its log (where it was when the load began).
+pub fn last_error_after(log: &str, from: usize) -> Option<String> {
+    last_error(log.get(from..)?)
+}
+
+/// Looks `id` up with `look` once: a miss is remembered, so it is not looked for again.
+pub fn remembered(
+    missed: &mut std::collections::HashSet<String>,
+    id: &str,
+    look: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    if missed.contains(id) {
+        return None;
+    }
+    let got = look();
+    if got.is_none() {
+        missed.insert(id.to_string());
+    }
+    got
+}
+
+/// Writes `text` beside `path` and renames it over, so a reader never sees half of it.
+pub fn write_whole(path: &std::path::Path, text: &str) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /* ---------- what the parts of the app report ---------- */
@@ -254,6 +289,14 @@ impl Board {
                 m.since = Some(Instant::now());
             }
             m.state = Some(state);
+        });
+    }
+
+    /// The engine stopped: none of its models is running any more.
+    pub fn engine_gone(&self) {
+        self.report(|f| {
+            f.models.clear();
+            f.engine_pid = None;
         });
     }
 
@@ -434,6 +477,8 @@ pub struct Seen<'a> {
     /// Role to model id, to say what a model is for.
     pub roles: &'a BTreeMap<String, String>,
     pub now: Instant,
+    /// The model writing an answer right now.
+    pub answering: Option<&'a str>,
 }
 
 /// How long a stopped download or a failed model stays in the picture.
@@ -615,6 +660,15 @@ pub fn picture(seen: &Seen) -> (Line, Vec<Thing>) {
                 act("Unload", "unload", id),
             ),
         };
+        // unloading the model writing an answer would cut the answer off without a word
+        let (text, button) = if seen.answering == Some(id.as_str()) && button.is_some() {
+            (
+                format!("{text}. Answering now: Unload comes back when the answer ends"),
+                None,
+            )
+        } else {
+            (text, button)
+        };
         let name = match job_of(id, seen.roles) {
             Some(job) => format!("{id}, {job}"),
             None => id.clone(),
@@ -723,7 +777,8 @@ fn line(seen: &Seen, running: &[Thing]) -> Line {
     match seen.engine {
         Engine::Starting(t) if t == "Getting ready" => return say(t, "", "work"),
         Engine::Starting(t) => return say("Getting ready", t, "work"),
-        Engine::Failed(t) => return say("Could not start", t, "fail"),
+        // the bar and the tray get one line; the whole reason stays on the panel
+        Engine::Failed(t) => return say("Could not start", t.lines().next().unwrap_or(""), "fail"),
         Engine::Ready => {}
     }
     let first =
@@ -1041,6 +1096,107 @@ mod tests {
     }
 
     #[test]
+    fn a_model_killed_without_an_error_of_its_own_does_not_take_an_old_one() {
+        let old = "[1] 0.00.1 E srv  load_model: failed to load model, '/m/other.gguf'\n";
+        let log = format!("{old}[1] 0.00.2 I srv  loading m\n[1] 0.00.3 I srv  child exited\n");
+        assert_eq!(last_error_after(&log, old.len()), None);
+        let log = format!("{log}[2] 0.00.4 E srv  load_model: out of memory\n");
+        assert_eq!(last_error_after(&log, old.len()).unwrap(), "out of memory");
+        assert_eq!(
+            last_error_after(&log, log.len() + 10),
+            None,
+            "a log started again"
+        );
+    }
+
+    #[test]
+    fn the_model_answering_now_offers_no_unload_and_says_why() {
+        let roles = BTreeMap::new();
+        let b = Board::new();
+        b.model("m", ModelState::Loaded, None);
+        b.model("other", ModelState::Loaded, None);
+        let f = b.facts();
+        let mut s = seen(&f, &roles, Instant::now());
+        s.answering = Some("m");
+        let (_, r) = picture(&s);
+        let m = r.iter().find(|t| t.id == "m").unwrap();
+        assert_eq!(m.act, None);
+        assert!(m.text.contains("Answering now"), "{}", m.text);
+        assert_eq!(
+            r.iter()
+                .find(|t| t.id == "other")
+                .unwrap()
+                .act
+                .as_ref()
+                .unwrap()
+                .cmd,
+            "unload"
+        );
+    }
+
+    #[test]
+    fn a_dead_engine_leaves_nothing_behind_on_the_board() {
+        let b = Board::new();
+        b.model("m", ModelState::Loaded, None);
+        b.report(|f| f.engine_pid = Some(7));
+        b.engine_gone();
+        let f = b.facts();
+        assert!(f.models.is_empty() && f.engine_pid.is_none());
+    }
+
+    #[test]
+    fn the_bar_gets_the_first_line_of_a_failed_start_only() {
+        let f = Facts::default();
+        let roles = BTreeMap::new();
+        let mut s = seen(&f, &roles, Instant::now());
+        let failed =
+            Engine::Failed("The engine stopped. Last lines of its log:\n/home/me/x\nboom".into());
+        s.engine = &failed;
+        let l = picture(&s).0;
+        assert_eq!(
+            l.text,
+            "Could not start: The engine stopped. Last lines of its log:"
+        );
+        assert!(!l.detail.contains('\n'));
+    }
+
+    #[test]
+    fn a_model_not_found_among_the_processes_is_not_looked_for_again() {
+        let mut missed = std::collections::HashSet::new();
+        let mut looked = 0;
+        for _ in 0..3 {
+            let got = remembered(&mut missed, "m", || {
+                looked += 1;
+                None
+            });
+            assert_eq!(got, None);
+        }
+        assert_eq!(looked, 1);
+        assert_eq!(remembered(&mut missed, "n", || Some(5)), Some(5));
+    }
+
+    #[test]
+    fn the_bar_file_is_replaced_whole_never_written_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("line");
+        write_whole(&p, "Loading");
+        let before = std::fs::metadata(&p).unwrap().ino();
+        write_whole(&p, "Ready");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "Ready");
+        assert_ne!(
+            std::fs::metadata(&p).unwrap().ino(),
+            before,
+            "a reader never sees it half written"
+        );
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
+    }
+
+    #[test]
     fn loading_in_stages_counts_the_whole_way_once() {
         let ev = |cur: &str, v: f32| {
             format!(
@@ -1094,6 +1250,7 @@ mod tests {
             speaking: false,
             roles,
             now,
+            answering: None,
         }
     }
 

@@ -146,7 +146,7 @@ pub fn watch(port: u16, key: &str, mut on: impl FnMut(String, State) + Send + 's
     })
 }
 
-/// Every line of the router's `/models/sse` until stopped or the engine goes.
+/// Every line of the router's `/models/sse` until stopped; a broken stream is opened again.
 pub fn watch_lines(port: u16, key: &str, mut on: impl FnMut(&str) + Send + 'static) -> Watching {
     use std::io::BufRead;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,15 +154,24 @@ pub fn watch_lines(port: u16, key: &str, mut on: impl FnMut(&str) + Send + 'stat
     let flag = stop.clone();
     let (url, auth) = (url(port, "/models/sse"), format!("Bearer {key}"));
     std::thread::spawn(move || {
-        let Ok(r) = ureq::get(&url).set("Authorization", &auth).call() else {
-            return;
-        };
-        for line in std::io::BufReader::new(r.into_reader()).lines() {
-            let Ok(line) = line else { return };
-            if flag.load(Ordering::SeqCst) {
-                return;
+        // a broken stream is opened again, waiting 1 s, then twice as long each time up to 30 s
+        let mut wait = std::time::Duration::from_secs(1);
+        while !flag.load(Ordering::SeqCst) {
+            if let Ok(r) = ureq::get(&url).set("Authorization", &auth).call() {
+                for line in std::io::BufReader::new(r.into_reader()).lines() {
+                    let Ok(line) = line else { break };
+                    if flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    wait = std::time::Duration::from_secs(1);
+                    on(&line);
+                }
             }
-            on(&line);
+            let until = std::time::Instant::now() + wait;
+            while std::time::Instant::now() < until && !flag.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            wait = (wait * 2).min(std::time::Duration::from_secs(30));
         }
     });
     Watching { stop }
@@ -272,6 +281,33 @@ mod tests {
         unload(port, "k", "x").unwrap();
         assert!(asked.recv().unwrap().starts_with("POST /models/unload "));
         assert!(load(crate::router::free_port(), "k", "x").is_err());
+    }
+
+    #[test]
+    fn watch_connects_again_when_the_stream_breaks() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for st in ["loading", "loaded"] {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0u8; 4096]);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"model\":\"m\",\"data\":{{\"status\":\"{st}\"}}}}\n\n");
+                // the stream breaks after one event
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = watch(port, "k", move |id, st| {
+            let _ = tx.send((id, st));
+        });
+        let t = std::time::Duration::from_secs(5);
+        assert_eq!(rx.recv_timeout(t).unwrap().1, State::Loading(0.0));
+        assert_eq!(
+            rx.recv_timeout(t).unwrap().1,
+            State::Loaded,
+            "it came back after the break"
+        );
+        w.stop();
     }
 
     #[test]

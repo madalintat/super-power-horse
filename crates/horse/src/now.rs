@@ -53,6 +53,8 @@ pub fn start(app: AppHandle) {
         let mut last_list = Instant::now() - Duration::from_secs(60);
         let mut last_sent = Instant::now() - Duration::from_secs(60);
         let mut busy = false;
+        // models whose own process was not found: not looked for again while they stay loaded
+        let mut missed = std::collections::HashSet::new();
         loop {
             let open = crate::panel::OPEN.load(Ordering::SeqCst)
                 || app.get_webview_window("sheets").is_some();
@@ -78,14 +80,22 @@ pub fn start(app: AppHandle) {
                     w.stop();
                 }
                 let log = log.clone();
+                // where the log was when each model began to load: its error comes after that
+                let mut began = std::collections::HashMap::<String, usize>::new();
                 watching = Some(live::watch_lines(port, &key, move |line| {
                     if let Some((id, state, mem)) = status::parse_event(line) {
+                        let at = std::fs::metadata(&log).map_or(0, |m| m.len() as usize);
+                        let from = match state {
+                            status::ModelState::Loading(_) => {
+                                *began.entry(id.clone()).or_insert(at)
+                            }
+                            _ => began.remove(&id).unwrap_or(at),
+                        };
                         let state = match state {
                             status::ModelState::Failed(why) => status::ModelState::Failed(
                                 match std::fs::read_to_string(&log)
                                     .ok()
-                                    .as_deref()
-                                    .and_then(status::last_error)
+                                    .and_then(|l| status::last_error_after(&l, from))
                                 {
                                     Some(said) => format!("{why} The engine said: {said}"),
                                     None => why,
@@ -117,10 +127,18 @@ pub fn start(app: AppHandle) {
                 }
             }
             // memory of a model whose load we did not see: its own process says it
+            missed.retain(|id: &String| {
+                facts
+                    .models
+                    .get(id)
+                    .is_some_and(|m| m.state == Some(status::ModelState::Loaded))
+            });
             if let Some(router) = facts.engine_pid {
                 for (id, m) in &facts.models {
                     if m.memory.is_none() && m.state == Some(status::ModelState::Loaded) {
-                        if let Some(ram) = status::process_ram(router, id) {
+                        if let Some(ram) =
+                            status::remembered(&mut missed, id, || status::process_ram(router, id))
+                        {
                             board.report(|f| {
                                 if let Some(m) = f.models.get_mut(id) {
                                     m.memory = Some(status::Memory { gpu: 0, ram });
@@ -154,6 +172,12 @@ pub fn start(app: AppHandle) {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
+            let answering = shared
+                .answering
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(_, m)| m.clone());
             let (line, running) = status::picture(&status::Seen {
                 engine: &engine,
                 facts: &facts,
@@ -161,6 +185,7 @@ pub fn start(app: AppHandle) {
                 speaking: shared.speaking.lock().unwrap().is_some(),
                 roles: &roles,
                 now: Instant::now(),
+                answering: answering.as_deref(),
             });
             // ticking on while anything is under way, or something shown will end by the clock
             busy = line.level == "work"
@@ -207,7 +232,7 @@ fn say_line(app: &AppHandle, text: &str) {
         eprintln!("selftest: line {text}");
     }
     if let Some(p) = runtime_file("super-power-horse.line") {
-        let _ = std::fs::write(p, text);
+        status::write_whole(&p, text);
     }
     let (a, t) = (app.clone(), format!("Super Power Horse: {text}"));
     let _ = app.run_on_main_thread(move || {
