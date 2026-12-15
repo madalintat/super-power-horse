@@ -28,7 +28,12 @@ impl DrawSet {
                 .to_lowercase()
         };
         let ext = |p: &PathBuf, e: &str| p.extension().is_some_and(|x| x == e);
-        let vae = files.iter().find(|p| name(p).contains("vae"))?.clone();
+        // the full FLUX.2 VAE first; the open small decoder only when it is the one there
+        let vae = files
+            .iter()
+            .find(|p| name(p).contains("vae"))
+            .or_else(|| files.iter().find(|p| name(p).contains("decoder")))?
+            .clone();
         let llm = files
             .iter()
             .find(|p| ext(p, "gguf") && name(p).contains("qwen"))?
@@ -671,6 +676,24 @@ mod tests {
         assert_eq!(s.llm, img.join("Qwen3VL-4B-Instruct-Q4_K_M.gguf"));
         assert_eq!(s.vae, img.join("flux2-vae.safetensors"));
         assert_eq!(s.name(), "flux3-image-klein");
+    }
+
+    #[test]
+    fn the_open_small_decoder_is_found_too_and_the_full_one_wins_beside_it() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("image");
+        touch(&img.join("flux3-image-klein-Q4_K.gguf"), 10);
+        touch(&img.join("Qwen3VL-4B-Instruct-Q4_K_M.gguf"), 10);
+        touch(&img.join("full_encoder_small_decoder.safetensors"), 10);
+        let s = DrawSet::find(d.path()).unwrap();
+        assert_eq!(s.vae, img.join("full_encoder_small_decoder.safetensors"));
+        assert_eq!(s.diffusion, img.join("flux3-image-klein-Q4_K.gguf"));
+        // shortcut: the small decoder is untried with the pinned engine, so the tried one stays first
+        touch(&img.join("flux2-vae.safetensors"), 10);
+        assert_eq!(
+            DrawSet::find(d.path()).unwrap().vae,
+            img.join("flux2-vae.safetensors")
+        );
     }
 
     #[test]
