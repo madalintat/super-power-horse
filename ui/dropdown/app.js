@@ -224,18 +224,24 @@ function send(q, spoken = false) {
       setTalk('speaking');
       if (me.done) foot('Speaking', me.model);
       if (selftest === 'talking') invoke('selftest_step', { step: 'speaking' });
+      // a spoken conversation listens while the answer is said, so the person can cut in
+      if (handsFree) listenAgain(true);
       return;
     }
     voiceTurn = null;
     busy('speak', false);
-    setTalk(null);
+    // the turn listening under the voice comes into view, unless the voice failed
+    const next = hearing?.overVoice ? hearing : null;
+    if (!next) setTalk(null);
     if (v.kind === 'Failed' && v.text !== 'Stopped.') foot('Not said', v.text);
     else if (me.done && !me.stopped && !me.error) foot('Done', me.model);
     // the talk check goes on until nothing more is said: the hands-free end quits it
     // with how often the strands were told the voice's loudness while it spoke
     if (selftest === 'talking') invoke('selftest_step', { step: `said ${v.kind} ${v.text || ''} strands ${me.levels || 0} loudest ${(me.loudest || 0).toFixed(2)}` });
     // a failed answer keeps its reason on the card, and the microphone stays off
-    if (v.kind === 'Done' && !me.error) listenAgain();
+    if (next && !me.error && (v.kind === 'Done' || v.text === 'Stopped.')) next.live();
+    else if (next) next.finish(false);
+    else if (v.kind === 'Done' && !me.error) listenAgain();
   };
   invoke('ask', { messages: messages.slice(), on, speak: spoken, voice: said }).then(m => { me.model = m || ''; }, e => {
     if (voiceTurn === me) voiceTurn = null;
@@ -257,6 +263,7 @@ function finish(me, error) {
     aloud.dataset.words = me.words;
     aloud.hidden = false;
   }
+  if (selftest === 'talking') invoke('selftest_step', { step: `answered by ${me.model || '?'}: ${me.words.replace(/\s+/g, ' ')}` });
   if (error) {
     foot('Stopped', error);
     if (selftest === 'talking') invoke('selftest_step', { step: `Failed ${error}` }).then(() => invoke('selftest_step', { step: 'quit' }));
@@ -415,6 +422,12 @@ function setTalk(s) {
   liveNow();
 }
 function talkPress() {
+  // pressed while the answer is said: it stops, and the turn listening under it is the next
+  if (hearing?.overVoice) {
+    invoke('stop');
+    cutIn();
+    return hearing.live();
+  }
   if (hearing?.talk) return hearing.finish(true);  // pressed again: that was the question
   if (hearing || drawing.active) return;
   if (status.kind !== 'Ready') return foot('Getting ready', 'Talk once it is');
@@ -429,17 +442,40 @@ function talkPress() {
   listenTurn(false);
 }
 // like a phone call; never over a picture, a reading, or anything else listening
-function listenAgain() {
-  if (handsFree && !hearing && !drawing.active && !reading && mode === 'ask' && card.dataset.view === 'ask') listenTurn(true);
+function listenAgain(overVoice = false) {
+  if (handsFree && !hearing && !drawing.active && !reading && mode === 'ask' && card.dataset.view === 'ask') listenTurn(true, overVoice);
 }
-function listenTurn(again) {
-  const me = { talk: true, again, done: false, recording: false, cancelled: false, clock: null };
+// the answer being said stops: the person cut in
+function cutIn() {
+  if (current && !current.done) { current.stopped = true; finish(current, null); }
+  voiceTurn = null;
+  busy('speak', false);
+}
+// `overVoice`: opened while the answer is said, out of sight until the voice ends or is cut into
+function listenTurn(again, overVoice = false) {
+  const me = { talk: true, again, overVoice, done: false, recording: false, cancelled: false, clock: null };
   hearing = me;
   pending = waitingFile = null;
   shelf.hide();
-  busy('listen', true);
-  setTalk('listening');
-  foot('Listening', again ? 'Say the next question' : 'Opening the microphone');
+  const clock = () => {
+    if (me.clock || !me.recording || me.overVoice) return;
+    const t0 = Date.now();
+    const tick = () => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      foot('Listening', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+    };
+    tick();
+    me.clock = setInterval(tick, 250);
+    if (selftest === 'talking') invoke('selftest_step', { step: 'recording' });
+  };
+  me.live = () => {
+    me.overVoice = false;
+    busy('listen', true);
+    setTalk('listening');
+    foot('Listening', again ? 'Say the next question' : 'Opening the microphone');
+    clock();
+  };
+  if (!overVoice) me.live();
   const still = () => { clearInterval(me.clock); me.recording = false; card.style.removeProperty('--level'); };
   const end = (text, error) => {
     if (me.done || me !== hearing) return;
@@ -477,25 +513,29 @@ function listenTurn(again) {
     me.cancelled = true;
     handsFree = false;
     still();
-    setTalk(null);
-    foot('Ready', 'Ask anything');
+    // one under the voice goes quietly and at once: the answer is still being said
+    if (me.overVoice) {
+      me.done = true;
+      hearing = null;
+    } else {
+      setTalk(null);
+      foot('Ready', 'Ask anything');
+    }
     invoke('finish_record', { keep: false });
   };
   const on = new Channel();
   on.onmessage = p => {
     if (me !== hearing) return;
+    if (p.kind === 'Waiting') return foot('Listening', p.text);
     if (p.kind === 'Recording') {
       if (me.cancelled) return;
       me.recording = true;
-      const t0 = Date.now();
-      const tick = () => {
-        const s = Math.floor((Date.now() - t0) / 1000);
-        foot('Listening', `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
-      };
-      tick();
-      me.clock = setInterval(tick, 250);
-      if (selftest === 'talking') invoke('selftest_step', { step: 'recording' });
-      return;
+      return clock();
+    }
+    if (p.kind === 'CutIn') {
+      cutIn();
+      if (selftest === 'talking') invoke('selftest_step', { step: `cut in ${Date.now() / 1000}` });
+      return me.overVoice && me.live();
     }
     if (p.kind === 'Level') {
       live.level(p.level);
@@ -627,7 +667,12 @@ shelf.onBack = () => input.focus();
 
 $('#stop').addEventListener('click', () => {
   handsFree = false;
-  if (hearing?.talk) return hearing.finish(false);
+  // a turn listening under the voice goes, and the voice with it
+  const overVoice = hearing?.overVoice;
+  if (hearing?.talk) {
+    hearing.finish(false);
+    if (!overVoice) return;
+  }
   if (reading) return invoke('stop_speaking');
   if (voiceTurn) {
     // the app stops the voice with the words
@@ -653,7 +698,7 @@ const putAway = () => { handsFree = false; if (hearing?.talk) hearing.finish(fal
 const hide = () => { putAway(); invoke('hide_panel'); };
 window.__TAURI__.event?.listen('panel-hidden', putAway);
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && hearing?.talk) return hearing.finish(false);
+  if (e.key === 'Escape' && hearing?.talk && !hearing.overVoice) return hearing.finish(false);
   if (e.key === 'Escape' && !shelf.back()) hide();
   if (e.code === 'Space' && e.ctrlKey && card.dataset.view === 'ask') {
     e.preventDefault();

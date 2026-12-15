@@ -203,7 +203,7 @@ pub fn speak(
         let _ = tx.send(piece);
     }
     drop(tx);
-    speak_from(tts, voice, server, rx, player, stop, &mut |_| {})
+    speak_from(tts, voice, server, rx, player, None, stop, &mut |_| {})
 }
 
 /// The words spoken by a resident voice server, as a WAV that streams while it is
@@ -237,17 +237,20 @@ pub fn from_server(
 const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// A sentence's sound as it comes: pieces of a WAV, an error before any, then the end.
-type Sound = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
+pub type Sound = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
 
 /// `speak`, for sentences that may still be coming (an answer being written):
 /// it ends when the sender is gone and everything sent was said. `level` hears
-/// how loud the sound playing is, every 50 ms, in step with the player.
+/// how loud the sound playing is, every 50 ms, in step with the player; `target`
+/// names the speakers to play into, the default ones when None.
+#[allow(clippy::too_many_arguments)]
 pub fn speak_from(
     tts: &Path,
     voice: &Voice,
     server: Option<(u16, String)>,
     pieces: std::sync::mpsc::Receiver<String>,
     player: &Path,
+    target: Option<&str>,
     stop: &AtomicBool,
     level: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
@@ -319,6 +322,21 @@ pub fn speak_from(
                 }
             }
         });
+        play(rx, player, target, stop, level)
+    })
+}
+
+/// Plays each sound from `rx` in turn as its pieces come, each through its own
+/// run of `player` into `target`; `stop` cuts the sound playing off. `level`
+/// hears how loud the sound playing is, every 50 ms, in step with the player.
+pub fn play(
+    rx: std::sync::mpsc::Receiver<Sound>,
+    player: &Path,
+    target: Option<&str>,
+    stop: &AtomicBool,
+    level: &mut dyn FnMut(f32),
+) -> Result<(), String> {
+    std::thread::scope(|s| {
         // owned here, so returning early closes it and a maker waiting to send gives up
         let rx = rx;
         let stopped = || Err("Stopped.".to_string());
@@ -346,6 +364,7 @@ pub fn speak_from(
             let began = std::time::Instant::now();
             let mut shown = usize::MAX;
             let mut playing = Command::new(player)
+                .args(target.iter().flat_map(|t| ["--target", t]))
                 .arg("-")
                 .stdin(std::process::Stdio::piped())
                 .spawn()
@@ -409,6 +428,21 @@ pub fn speak_from(
 }
 
 const LEVEL_MS: u128 = 50;
+
+/// The head of a mono 16-bit WAV of `len` bytes of sound; u32::MAX while it is still coming.
+pub fn wav_head(rate: u32, len: u32) -> Vec<u8> {
+    let mut w = b"RIFF".to_vec();
+    w.extend_from_slice(&len.saturating_add(36).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&[1, 0, 1, 0]);
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&[2, 0, 16, 0]);
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&len.to_le_bytes());
+    w
+}
 
 /// How loud each 50 ms of a 16-bit WAV is, 0 to 1, on the microphone's scale;
 /// empty for anything else.
@@ -698,7 +732,15 @@ printf '%s|' "$t" > "$o""#,
         let d = tempfile::tempdir().unwrap();
         // a streamed WAV does not know its size: the server sends 0xFFFFFFFF
         let (port, _) = fake_server_saying(200, 0, |_| vec![quiet_then_loud(Some(u32::MAX))]);
-        let player = fake(d.path(), "pw-play", "cat > /dev/null; sleep 0.4");
+        let args = d.path().join("args");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!(
+                "echo \"$@\" > '{}'; cat > /dev/null; sleep 0.4",
+                args.display()
+            ),
+        );
         let mut heard = vec![];
         speak_from(
             &fake_tts(d.path()),
@@ -710,10 +752,16 @@ printf '%s|' "$t" > "$o""#,
                 rx
             },
             &player,
+            Some("horse_echo_1_speaker"),
             &AtomicBool::new(false),
             &mut |l| heard.push(l),
         )
         .unwrap();
+        // through the echo canceller's speakers when one is named
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap(),
+            "--target horse_echo_1_speaker -\n"
+        );
         assert!(heard.first().is_some_and(|l| *l < 0.05), "{heard:?}");
         assert!(heard.iter().any(|l| *l > 0.8), "{heard:?}");
     }
@@ -964,6 +1012,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             None,
             rx,
             &player,
+            None,
             &AtomicBool::new(false),
             &mut |_| {},
         )
@@ -989,6 +1038,7 @@ echo half > "$o"; echo 'loading' >&2; echo 'failed to load model' >&2; exit 1"#,
             None,
             rx,
             &player,
+            None,
             &stop,
             &mut |_| {},
         );

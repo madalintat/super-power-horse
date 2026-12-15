@@ -183,12 +183,21 @@ fn voice(
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
+            // through the echo canceller while a spoken conversation lasts, so a cut-in is the person's
+            let target = app
+                .state::<Shared>()
+                .echo
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|e| e.sink.clone());
             speak::speak_from(
                 &tts,
                 &voice,
                 at,
                 pieces,
                 &speak::player(),
+                target.as_deref(),
                 &stop,
                 &mut |level| {
                     let _ = on.send(Said::Level { level });

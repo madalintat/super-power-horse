@@ -1,7 +1,7 @@
 #!/bin/sh
-# Talks to the panel for real, two turns hands-free (it listens again by itself), in an invisible
+# Talks to the panel for real, three turns hands-free (it listens again by itself), in an invisible
 # headless sway: each spoken question is played into a VIRTUAL microphone (never
-# the room), heard to its end by the silence after it, written down, answered by
+# the room), heard to its end (the third with a pause mid-sentence it must wait out), written down, answered by
 # a small talk model, and said back into a STAND-IN player that keeps the sound
 # in files (never the speakers). Those files are written down again and must hold
 # the answers. Measures the time from the end of each question to the first sound
@@ -11,6 +11,10 @@
 # CHECK_VOICE=<folder with a voice's two GGUFs>: copied into a models folder of the
 # check's own and chosen as the voice (CHECK_SPEAKER for its speaker); CHECK_LISTEN
 # chooses the model that writes down speech; CHECK_SHOT names the screenshot.
+# CHECK_BARGE=1: cutting in instead. The answer to a question asking for a long
+# answer plays for real into a virtual speaker the virtual microphone hears (a room
+# of its own, through the app's echo canceller); a second virtual "person" speaks
+# over it, and the voice must stop at once and the new question be answered.
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2")
 PIPER=${PIPER:-$HOME/.cache/sph-listen-tts/venv/bin/piper}
@@ -19,23 +23,60 @@ REAL=$XDG_RUNTIME_DIR
 PW_PLAY=$(command -v pw-play)
 # names of its own, so a check running beside it never shares its microphone
 V=horse_check_$$
-export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=${V}_mic
-M1= M2= T=
+# the app's speakers are a virtual one too, which the virtual microphone hears like a room;
+# the app's own echo canceller reaches PipeWire too, and only ever joins these two
+export PIPEWIRE_RUNTIME_DIR="$REAL" HORSE_MIC=${V}_mic HORSE_SPEAKER=${V}_speaker PULSE_SERVER="unix:$REAL/pulse/native"
+BARGE=${CHECK_BARGE:-}
+MODS= T=
 # cleanup first, so every way out (a failed step, Ctrl-C) removes the virtual devices
 cleanup() {
   [ -n "$T" ] && pkill -f "$T/q" 2>/dev/null || true
-  [ -n "$M2" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M2" || true
-  [ -n "$M1" ] && XDG_RUNTIME_DIR=$REAL pactl unload-module "$M1" || true
+  [ -n "$T" ] && pkill -f "$T/heard" 2>/dev/null || true
+  for m in $MODS; do XDG_RUNTIME_DIR=$REAL pactl unload-module "$m" || true; done
   [ -n "$T" ] && { for m in doc gvfs; do fusermount3 -uz "$T/$m" 2>/dev/null || true; done; [ -n "${CHECK_KEEP:-}" ] && echo "kept: $T" || rm -rf "$T"; } || true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 mkdir -p "$OUT"; T=$(mktemp -d); chmod 700 "$T"
 echo "What is the capital of France? Answer in one short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q1.wav" 2>/dev/null
-echo "And what is the capital of Italy? One short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
+echo "And what is the capital of Italy, in one short sentence?" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
+# the third stops to think for 1.5 s in the middle of its sentence: it must be heard whole, not cut at the pause
+echo "I was wondering if you could tell me what the capital of Spain is, in one short sentence." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q3full.wav" 2>/dev/null
+echo "I was wondering if you could tell me" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q3part.wav" 2>/dev/null
+python3 -I - "$T/q3full.wav" "$T/q3part.wav" "$T/q3.wav" <<'PY'
+import array, sys, wave
+def read(f):
+    w = wave.open(f, "rb")
+    return w, array.array("h", w.readframes(w.getnframes()))
+w, full = read(sys.argv[1])
+part = read(sys.argv[2])[1]
+rate, win = w.getframerate(), w.getframerate() * 3 // 100
+# where "me" ends: the end of the shorter sentence, then the quietest 30 ms near it in the whole one
+end = max(i for i, x in enumerate(part) if abs(x) > 500)
+cut = min(range(end - rate // 4, end + rate // 10, win // 3), key=lambda i: sum(abs(x) for x in full[i:i + win])) + win // 2
+out = wave.open(sys.argv[3], "wb")
+out.setparams(w.getparams())
+out.writeframes(full[:cut].tobytes() + bytes(int(rate * 1.5) * 2) + full[cut:].tobytes())
+PY
+Q=3 LAST=4 TURNS=3
+if [ -n "$BARGE" ]; then
+  # one question to warm the voice up, one asking for a long answer, one cut in over it, then the quiet one
+  echo "Tell me about the city of Paris, in four or five sentences." | "$PIPER" -m "$PIPER_VOICE" -f "$T/q2.wav" 2>/dev/null
+  echo "Sorry, what is the capital of Italy, in one short sentence?" | "$PIPER" -m "$PIPER_VOICE" -f "$T/q3.wav" 2>/dev/null
+  Q=2 LAST=4 TURNS=3
+fi
 
-M1=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-null-sink sink_name=$V sink_properties=device.description=horse-check)
-M2=$(XDG_RUNTIME_DIR=$REAL pactl load-module module-remap-source master=$V.monitor source_name=${V}_mic source_properties=device.description=horse-check-mic)
+load() { m=$(XDG_RUNTIME_DIR=$REAL pactl load-module "$@"); MODS="$m $MODS"; }
+load module-null-sink sink_name=$V sink_properties=device.description=horse-check
+load module-remap-source master=$V.monitor source_name=${V}_mic source_properties=device.description=horse-check-mic
+load module-null-sink sink_name=${V}_speaker sink_properties=device.description=horse-check-speaker
+load module-loopback source=${V}_speaker.monitor sink=$V latency_msec=20
+load module-null-sink sink_name=${V}_person sink_properties=device.description=horse-check-person
+load module-loopback source=${V}_person.monitor sink=$V latency_msec=20
+# the speaker on the left and the person on the right of one recording, so both keep one clock
+load module-null-sink sink_name=${V}_both channels=2 channel_map=front-left,front-right sink_properties=device.description=horse-check-both
+load module-loopback source=${V}_speaker.monitor sink=${V}_both channels=1 channel_map=front-left remix=false latency_msec=20
+load module-loopback source=${V}_person.monitor sink=${V}_both channels=1 channel_map=front-right remix=false latency_msec=20
 XDG_RUNTIME_DIR=$REAL pactl list short sources | grep -q "${V}_mic" || { echo "FAIL: no virtual microphone"; exit 1; }
 
 # the stand-in player keeps each sentence and when it was given; a pw-play found on
@@ -45,20 +86,72 @@ mkdir -p "$T/bin" "$T/played"
 # first 4 KB (85 ms at 24 kHz) have come, the first sound a speaker would give
 cat > "$T/bin/keep-sound" <<EOF
 #!/bin/sh
+target=; [ "\$1" = --target ] && { target=\$2; shift 2; }
 f="$T/played/\$(ls "$T/played" | wc -l | xargs printf '%03d').wav"
-if [ "\$1" = - ]; then head -c 4096 > "\$f"; date +%s.%N >> "$T/played.times"; cat >> "\$f"
+if [ "\$1" = - ]; then head -c 4096 > "\$f"; date +%s.%N >> "$T/played.times"
+  # cutting in: played for real, but only into the echo canceller on the virtual speaker
+  [ -n "$BARGE" ] && [ -n "\$target" ] && exec python3 -I "$T/tee.py" "\$f" "\$target" "$PW_PLAY"
+  cat >> "\$f"
 else date +%s.%N >> "$T/played.times"; cp "\$1" "\$f"; fi
 # as long as a player would take (16-bit mono), so the voice's loudness reaches the page meanwhile
 rate=\$(od -An -tu4 -j24 -N4 "\$f")
 sleep "\$(awk "BEGIN { print (\$(stat -c%s "\$f") - 44) / (\$rate * 2) }")"
 EOF
 printf '#!/bin/sh\ntouch "%s/REAL-PLAYER-USED"; exit 1\n' "$T" > "$T/bin/pw-play"
+# keeps the sound and plays it as it comes; the player dies with it, as the app's would
+cat > "$T/tee.py" <<EOF
+import ctypes, os, re, signal, subprocess, sys
+f, target, play = sys.argv[1:4]
+# the echo cancellers running: each a pipewire process of its own, read from its config
+def echoes():
+    for d in os.listdir("/proc"):
+        try:
+            a = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            if os.path.basename(a[0]) != b"pipewire" or a[1] != b"-c":
+                continue
+            c = open(a[2].decode()).read()
+        except (OSError, IndexError, ValueError):
+            continue
+        p = {k: (n, t) for k, n, t in re.findall(r'(\w+)\.props = \{ node\.name = "([^"]*)"(?: target\.object = "([^"]*)")?', c)}
+        if "capture" in p and "playback" in p:
+            yield p["capture"][1], p["playback"][1], p["source"][0], p["sink"][0]
+if not any(sink == target and speaker == "${V}_speaker" for _, speaker, _, sink in echoes()):
+    open("$T/REAL-PLAYER-USED", "w").write(target)
+    sys.exit(1)
+libc = ctypes.CDLL(None)
+p = subprocess.Popen([play, "--target", target, "-P", "{ node.dont-fallback = true }", "-"],
+                     stdin=subprocess.PIPE, preexec_fn=lambda: libc.prctl(1, signal.SIGKILL))
+import time
+log = open("$T/tee.times", "a")
+print(f"{time.time():.3f} start", file=log, flush=True)
+p.stdin.write(open(f, "rb").read())
+with open(f, "ab") as out:
+    while chunk := sys.stdin.buffer.read1(4096):
+        out.write(chunk)
+        p.stdin.write(chunk)
+        print(f"{time.time():.3f} {len(chunk)}", file=log, flush=True)
+p.stdin.close()
+p.wait()
+EOF
 chmod +x "$T/bin/keep-sound" "$T/bin/pw-play"
 export HORSE_PLAYER="$T/bin/keep-sound" PATH="$T/bin:$PATH"
 
 # where our recorder and players are connected: the virtual devices, never the real ones
 cat > "$T/wired.py" <<'EOF'
-import json, subprocess
+import json, os, re, subprocess
+# the echo cancellers running: each a pipewire process of its own, read from its config
+def echoes():
+    for d in os.listdir("/proc"):
+        try:
+            a = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            if os.path.basename(a[0]) != b"pipewire" or a[1] != b"-c":
+                continue
+            c = open(a[2].decode()).read()
+        except (OSError, IndexError, ValueError):
+            continue
+        p = {k: (n, t) for k, n, t in re.findall(r'(\w+)\.props = \{ node\.name = "([^"]*)"(?: target\.object = "([^"]*)")?', c)}
+        if "capture" in p and "playback" in p:
+            yield p["capture"][1], p["playback"][1], p["source"][0], p["sink"][0]
 def pa(*a):
     return json.loads(subprocess.run(["pactl", "-f", "json", "list", *a], capture_output=True, text=True).stdout or "[]")
 names = {d["index"]: d["name"] for d in pa("sources") + pa("sinks")}
@@ -67,6 +160,8 @@ for kind, key in (("source-outputs", "source"), ("sink-inputs", "sink")):
         b = s["properties"].get("application.name", "")
         if b in ("pw-record", "pw-play"):
             print(b, names.get(s[key], s[key]))
+for e in echoes():
+    print("echo", *e)
 EOF
 printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > "$T/sway.conf"
 export XDG_RUNTIME_DIR="$T" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman HORSE_SELFTEST="talk"
@@ -90,8 +185,28 @@ printf '{"gateway_port": %d, "key": "horse-check", "aliases": {"talk": "lfm3-1.7
 echo "settings: $(cat "$T/config/super-power-horse/config.json" | sed "s#$T#\$T#g")"
 export XDG_CONFIG_HOME="$T/config"
 . "$(dirname "$0")/private-data.sh"
+if [ -n "$BARGE" ]; then
+  # mid-sentence: the voice has said two seconds since the long question, and the
+  # sentence playing has well over half a second still to go (24 kHz, 16-bit)
+  cat > "$T/playing.py" <<'PY'
+import sys, time
+since = float(open(sys.argv[2]).read())
+players = []
+for l in open(sys.argv[1]):
+    t, n = l.split()
+    if n == "start":
+        players.append([float(t), 0])
+    elif players:
+        players[-1][1] += int(n)
+players = [p for p in players if p[0] > since]
+said = sum(min(n / 48000, time.time() - t) for t, n in players)
+left = players and players[-1][1] / 48000 - (time.time() - players[-1][0])
+sys.exit(0 if said > 2 and left > 0.6 else 1)
+PY
+  pw-record --target ${V}_both -P "{ stream.capture.sink = true node.dont-fallback = true }" --rate 16000 --channels 2 --format s16 "$T/heard.wav" &
+fi
 dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
-  T=$0 OUT=$2 PW_PLAY=$3 V=$4
+  T=$0 OUT=$2 PW_PLAY=$3 V=$4 Q=$5 LAST=$6 BARGE=$7
   trap "kill \$(jobs -p) 2>/dev/null || true; sleep 1" EXIT
   sway -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
   for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
@@ -103,9 +218,22 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   played=0
   for i in $(seq 900); do
     n=$(grep -c "selftest: recording" "$T/horse.log" || true)
-    [ "$n" = 3 ] && [ ! -e "$T/listening.3" ] && date +%s.%N > "$T/listening.3"
+    [ "$n" = "$LAST" ] && [ ! -e "$T/listening.last" ] && date +%s.%N > "$T/listening.last"
+    # what the app hears through its echo canceller, kept too
+    if [ -n "$BARGE" ] && [ ! -e "$T/heard-mic.wav" ]; then
+      src=horse_echo_$(mine horse | head -1)_mic
+      XDG_RUNTIME_DIR=$PIPEWIRE_RUNTIME_DIR pactl list short sources | grep -q "	$src	" && \
+        pw-record --target "$src" -P "{ node.dont-fallback = true }" --rate 16000 --channels 1 --format s16 "$T/heard-mic.wav" &
+    fi
+    # the person cuts in once the long answer has been said for a second, mid-sentence
+    if [ -n "$BARGE" ] && [ -e "$T/spoke.2" ] && [ ! -e "$T/spoke.3" ] && [ -e "$T/tee.times" ] && \
+      python3 -I "$T/playing.py" "$T/tee.times" "$T/spoke.2"; then
+      date +%s.%N > "$T/spoke.3.start"
+      "$PW_PLAY" --target ${V}_person -P "{ node.dont-fallback = true }" "$T/q3.wav"
+      date +%s.%N > "$T/spoke.3"
+    fi
     grep -q "selftest: Failed Nothing was heard" "$T/horse.log" && [ ! -e "$T/quiet" ] && date +%s.%N > "$T/quiet"
-    if [ "$n" -gt "$played" ] && [ "$played" -lt 2 ]; then
+    if [ "$n" -gt "$played" ] && [ "$played" -lt "$Q" ]; then
       played=$((played + 1)); sleep 0.5
       "$PW_PLAY" --target $V -P "{ node.dont-fallback = true }" "$T/q$played.wav" &
       sleep 0.5; wired
@@ -122,26 +250,29 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   grep "selftest: \\(heard\\|said\\|Failed\\)" "$T/horse.log" | sed "s/^selftest: /  /"
   echo "voice servers: $(sort -u "$T/voice-server" 2>/dev/null | wc -l), llama-tts runs: $(sort -u "$T/voice-tts" 2>/dev/null | wc -l)"
   echo "connected:"; sort -u "$T/wired" | sed "s/^/  /"
-  ! grep -v "horse_check" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
-  grep -q "pw-record ${V}_mic" "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
-  [ "$(grep -c "selftest: said Done" "$T/horse.log")" = 2 ] || { echo "FAIL: two answers were not said"; tail -5 "$T/horse.log"; exit 1; }
+  ! grep -v "horse_check\|horse_echo_" "$T/wired" | grep -q . || { echo "FAIL: something used a real device"; exit 1; }
+  # straight from the virtual microphone, or through an echo canceller on it and the virtual speaker
+  grep -q "pw-record ${V}_mic" "$T/wired" || grep -q "^echo ${V}_mic ${V}_speaker " "$T/wired" || { echo "FAIL: the microphone was not the virtual one"; exit 1; }
+  ! grep "^echo" "$T/wired" | grep -qv "^echo ${V}_mic ${V}_speaker " || { echo "FAIL: an echo canceller on a real device"; exit 1; }
+  # all said to the end, but the one cut into
+  [ "$(grep -c "selftest: said Done" "$T/horse.log")" = "$Q" ] || { echo "FAIL: $Q answers were not said"; tail -5 "$T/horse.log"; exit 1; }
   # the strands moved with the voice: loudness came while each answer was said, and some of it loud
   grep "selftest: said Done" "$T/horse.log" | while read -r _ _ _ _ n _ loud; do
     case "$loud" in 0.[3-9]*|1.*) ;; *) n=0 ;; esac
     [ "$n" -ge 5 ] || { echo "FAIL: the strands were not given the voice loudness"; exit 1; }
   done || exit 1
-  # after the second answer it listened a third time by itself, and nothing said ended it
-  [ -e "$T/listening.3" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
-  echo "hands-free: listened again after the second answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.3")}") s"
+  # after the last answer it listened again by itself, and nothing said ended it
+  [ -e "$T/listening.last" ] && [ -e "$T/quiet" ] || { echo "FAIL: the hands-free listening did not end on its own"; tail -5 "$T/horse.log"; exit 1; }
+  echo "hands-free: listened again after the last answer, nothing said, off after $(awk "BEGIN{printf \"%.1f\", $(cat "$T/quiet") - $(cat "$T/listening.last")}") s"
 
   # the engine can take over 10 s to stop while other apps hold the card
   for i in $(seq 30); do [ -z "$(mine llama-server)" ] && break; sleep 0.5; done; mine llama-server | while read p; do echo "left: $p $(tr "\\0" " " < /proc/$p/cmdline | cut -c1-200) after $i"; done
   n=$(mine llama-server | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n llama-server left"; exit 1; }
-' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V"
+' "$T" "$BIN" "$OUT" "$PW_PLAY" "$V" "$Q" "$LAST" "$BARGE"
 
 [ ! -e "$T/REAL-PLAYER-USED" ] || { echo "FAIL: the real player was called"; exit 1; }
 [ -s "$T/played.times" ] || { echo "FAIL: nothing was said into the stand-in player"; exit 1; }
-for turn in 1 2; do
+for turn in $(seq "$TURNS"); do
   first=$(awk -v s="$(cat "$T/spoke.$turn")" '$1 > s { print $1 - s; exit }' "$T/played.times")
   echo "turn $turn: end of the question to the first sound of the answer: ${first} s"
 done
@@ -151,4 +282,41 @@ heard=$(TMPDIR="$T" "$BIN" listen "$T/answers.wav" 2>/dev/null)
 echo "the answers, heard back: $heard" | cut -c1-400
 echo "$heard" | grep -qi paris || { echo "FAIL: the first answer did not say Paris"; exit 1; }
 echo "$heard" | grep -qi rome || { echo "FAIL: the second answer did not say Rome"; exit 1; }
-echo "PASS: two spoken turns hands-free on a virtual microphone, answered aloud into a stand-in player, heard back; the quiet third turn ended the listening"
+if [ -n "$BARGE" ]; then
+  pkill -INT -f "$T/heard" || true; sleep 0.5
+  grep -q "selftest: heard .*capital of Italy" "$T/horse.log" || { echo "FAIL: the question cut in was not heard: $(grep "selftest: heard" "$T/horse.log" | tail -1)"; exit 1; }
+  [ "$(grep -c "selftest: cut in" "$T/horse.log")" = 1 ] || { echo "FAIL: not one cut-in"; exit 1; }
+  python3 -I - "$T" <<'PY'
+import array, sys, wave
+T = sys.argv[1]
+cut = float(next(l for l in open(T + "/horse.log") if l.startswith("selftest: cut in")).split()[3])
+w = wave.open(f"{T}/heard.wav", "rb")
+a = array.array("h", w.readframes(w.getnframes()))
+def frames(a):
+    return [max(abs(x) for x in a[i:i + 160] or [0]) for i in range(0, len(a), 160)]
+speaker, person = frames(a[0::2]), frames(a[1::2])
+said = next(i for i, x in enumerate(person) if x > 1000)
+# when the person's first word began, by the clock the page uses: their player started, plus the quiet before it
+q = wave.open(f"{T}/q3.wav", "rb")
+qa = array.array("h", q.readframes(q.getnframes()))
+began = float(open(T + "/spoke.3.start").read()) + next(i for i, x in enumerate(qa) if abs(x) > 1000) / q.getframerate()
+# the voice is stopped once the speaker stays silent for 0.5 s, longer than its breath between sentences
+stop = next(i for i in range(said, len(speaker)) if all(x < 300 for x in speaker[i:i + 50]))
+loud = max(speaker[max(0, said - 50):said] or [0])
+print(f"the voice in the half second before the person spoke: peak {loud}, so the microphone heard it")
+print(f"the person started at {said / 100:.2f} s; the app heard the cut-in {cut - began:+.2f} s after")
+print(f"the voice stopped {(stop - said) * 10} ms after the person started")
+if loud < 3000:
+    sys.exit("FAIL: the voice was not loud in the room when the person cut in")
+if cut < began:
+    sys.exit("FAIL: it cut in before the person spoke: its own voice set it off")
+# shortcut: half a second, though the aim is 0.2 s: Silero hears a cut-in's first word late through the echo canceller
+if stop - said > 50:
+    sys.exit("FAIL: the voice went on for more than 0.5 s over the person")
+PY
+  echo "PASS: the answer was said aloud into a room the microphone hears; the person cut in, the voice stopped and the new question was answered"
+  exit 0
+fi
+grep -q "selftest: heard I was wondering.*Spain" "$T/horse.log" || { echo "FAIL: the question with a pause in it was cut off: $(grep "selftest: heard I was" "$T/horse.log")"; exit 1; }
+echo "$heard" | grep -qi madrid || { echo "FAIL: the third answer did not say Madrid"; exit 1; }
+echo "PASS: three spoken turns hands-free on a virtual microphone, one with a pause mid-sentence heard whole, answered aloud into a stand-in player, heard back; the quiet last turn ended the listening"

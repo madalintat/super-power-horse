@@ -40,7 +40,7 @@ Ask a question before the engine is ready and it waits for it, it never fails. Q
 
 <img src="docs/design/screens/dropdown-talk-live.png" width="560" alt="Talk, for real: a spoken question written down, its answer on the sheet and said out loud, and the microphone open again for the next turn">
 
-**Talk.** The box has one microphone, for Ask and for Draw. Press it (or Ctrl+Space) and speak. Thin pen lines in the box move with your voice; stop talking and a moment later (1.2 s of quiet) your words are written down. In Ask they are the question: the answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links, and the lines move with the voice. In Draw they are the picture, and it draws. Press the microphone again or Enter to end sooner, Esc or Stop to throw it away; press it while an answer is being said and the voice stops and it listens. A spoken conversation is hands-free, like a call: when the answer has been said it listens again by itself, until nothing is said for 8 seconds, or you type, press Esc, Stop or New. It never listens while a picture is drawn. Questions you type are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 3 to 4 seconds after you stop talking (Pocket TTS about 3.0 s, Kokoro about 3.9 s, against 4.8 s before the voice was kept running); 1.2 s of that is the quiet that tells it you are done.
+**Talk.** The box has one microphone, for Ask and for Draw. Press it (or Ctrl+Space) and speak. Thin pen lines in the box move with your voice; finish your question and about half a second later your words are written down. Two small models listen on the processor: [Silero VAD](https://github.com/snakers4/silero-vad) tells speech from a fan or a television, and [Smart Turn v3](https://github.com/pipecat-ai/smart-turn) tells a finished question from a pause mid-thought, so "I was wondering if you could tell me... what the capital of Spain is" is heard whole (an unfinished pause still ends the turn after 3 s). They are fetched the first time you talk (11 MB, from pinned commits, checked, carrying on where they stopped, with the progress in the footer); until they are there, 1.2 s of quiet ends the turn as before. In Ask they are the question: the answer is written onto the sheet and said out loud at the same time, sentence by sentence as it comes, without the formatting marks, code or links, and the lines move with the voice. In Draw they are the picture, and it draws. Press the microphone again or Enter to end sooner, Esc or Stop to throw it away; press it while an answer is being said and the voice stops and it listens. While the answer is said it already listens, so you can simply talk over it: the voice stops (about 0.35 s after you start) and your new question is answered. PipeWire's echo canceller (webrtc), run for the conversation in a PipeWire process of its own and gone after, keeps the app's own voice out of what the microphone hears; without it, talking over the answer works only with headphones. A spoken conversation is hands-free, like a call: when the answer has been said it listens again by itself, until nothing is said for 8 seconds, or you type, press Esc, Stop or New. It never listens while a picture is drawn. Questions you type are answered in words only. On a 4 GB laptop with a 1.7B talk model the first sound comes about 3.5 to 5 seconds after you stop talking; the wait that tells it you are done is now 0.48 to 0.52 s of that, against 1.2 s before.
 
 **The conversation.** Every question and answer of the conversation, and the pictures drawn in it, stay on the sheet, newest at the bottom; scroll up to read and it leaves you there, with **Newest** to jump back. **New** clears it.
 
@@ -199,8 +199,8 @@ The full design is in [`docs/specs`](docs/specs/2026-12-14-super-power-horse-des
 ## Develop
 
 ```sh
-cargo test --workspace                          # 249 tests, no network, no GPU needed
-(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 100 tests in a real browser
+cargo test --workspace                          # 263 tests, no network, no GPU needed
+(cd ui/test && npm install && npm test)         # the dropdown and full app pages, 103 tests in a real browser
 tools/check-desktop.sh target/debug/horse /tmp/shots     # the panel, in an invisible sway
 tools/check-end-to-end.sh target/debug/horse /tmp/shots  # a real question, start to Quit
 tools/check-models.sh target/debug/horse /tmp/shots load:lfm3-1.7b   # load a real model, live
@@ -211,7 +211,8 @@ tools/check-listen-panel.sh target/debug/horse /tmp/shots speech.wav lighthouse 
 tools/check-speak.sh target/debug/horse     # spoken words heard back by Listen, never out loud
 tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, streamed and through the anthropic SDK
 tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the microphone written down, on a virtual microphone, never the room
-tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns hands-free, answered aloud into a stand-in player, heard back, then the quiet end
+tools/check-talk.sh target/debug/horse /tmp/shots   # three spoken turns hands-free (one with a pause mid-sentence), answered aloud into a stand-in player, heard back, then the quiet end
+CHECK_BARGE=1 tools/check-talk.sh target/debug/horse /tmp/shots   # a virtual person talks over the answer in a virtual room: the voice stops, the new question is answered
 tools/check-choose.sh target/debug/horse /tmp/shots # the same with each voice chosen, and another model writing down speech
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
@@ -232,3 +233,5 @@ Super Power Horse stands on [llama.cpp](https://github.com/ggml-org/llama.cpp) a
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The models it downloads keep their own licences, listed in plain words before anything is fetched.
+
+Talk's listening models and the library that runs them: [Silero VAD](https://huggingface.co/onnx-community/silero-vad) (MIT), [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) (BSD 2-Clause), and [ONNX Runtime](https://github.com/microsoft/onnxruntime), built in through the [ort](https://github.com/pykeio/ort) crate (both MIT).

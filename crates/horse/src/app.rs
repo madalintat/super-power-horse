@@ -53,6 +53,8 @@ pub(crate) struct Shared {
     pub(crate) recorder: Mutex<Option<mpsc::Sender<bool>>>,
     /// The stop flag of the words being said out loud.
     pub(crate) speaking: Mutex<Option<Arc<AtomicBool>>>,
+    /// The echo canceller, loaded while a spoken conversation lasts.
+    pub(crate) echo: Mutex<Option<horse_core::echo::Echo>>,
     pub(crate) drawing: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// The sheet of the conversation going on in the panel.
     pub(crate) conversation: Mutex<Option<horse_core::sheets::Sheet>>,
@@ -173,6 +175,10 @@ fn ask(
 /// Stops the answer, and its voice with it.
 #[tauri::command]
 fn stop(state: State<Shared>) {
+    stop_answer(&state);
+}
+
+pub(crate) fn stop_answer(state: &Shared) {
     if let Some(s) = state.speaking.lock().unwrap().as_ref() {
         s.store(true, Ordering::SeqCst);
     }
@@ -384,6 +390,7 @@ pub(crate) fn quit(app: &AppHandle) {
     while shared.listening.lock().unwrap().is_some() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    drop(shared.echo.lock().unwrap().take());
     if let (Some(tx), Some(rx)) = (
         shared.engine.lock().unwrap().take(),
         shared.done.lock().unwrap().take(),
@@ -440,6 +447,7 @@ fn run_with(open: bool, sheets: bool) {
             listening: Mutex::new(None),
             recorder: Mutex::new(None),
             speaking: Mutex::new(None),
+            echo: Mutex::new(None),
             conversation: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![

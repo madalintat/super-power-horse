@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/horse-core", "crates/horse"]
+
+# the turn model's features are 64 million multiplications: unoptimised, a spoken turn would wait seconds for them
+[profile.dev.package.horse-core]
+opt-level = 3

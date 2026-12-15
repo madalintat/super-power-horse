@@ -4,6 +4,8 @@ pub mod ask;
 pub mod catalog;
 pub mod config;
 pub mod draw;
+pub mod ears;
+pub mod echo;
 pub mod engines;
 pub mod gateway;
 pub mod gguf;

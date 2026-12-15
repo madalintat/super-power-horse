@@ -849,9 +849,10 @@ test('closing the panel while it listens turns the microphone off, and nothing h
 test('hidden by the hotkey while the answer is said, it never listens again', async () => {
   const page = await spoken();
   await page.evaluate(() => window.__events['panel-hidden']({}));
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false }, 'the turn under the voice goes');
   await voiceSays(page, { kind: 'Done' });
   await page.waitForTimeout(200);
-  assert.equal((await calls(page, 'record')).length, 1);
+  assert.equal((await calls(page, 'record')).length, 2);
 });
 
 test('a spoken answer that fails says why and does not listen again', async () => {
@@ -982,11 +983,10 @@ test('a microphone that will not open says why', async () => {
 
 test('pressing the microphone while it speaks stops the voice and listens', async () => {
   const page = await spoken();
-  await page.evaluate(() => { delete window.__ch.record; });
   await page.click('#mic');
   assert.ok((await calls(page, 'stop_speaking')).length + (await calls(page, 'stop')).length >= 1, 'the voice was stopped');
-  await page.waitForFunction(() => window.__ch.record);
-  assert.equal(await records(page), 2);
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  assert.equal(await records(page), 2, 'the turn already listening under the voice');
   // the stopped voice ending later does not start a third turn or take the state back
   await voiceSays(page, { kind: 'Failed', text: 'Stopped.' });
   await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
@@ -1014,11 +1014,27 @@ test('in Draw, the words said are the picture: it draws, with no voice and no li
 /* hands-free: a spoken conversation goes on like a call until it goes quiet, or you type, stop or start anew */
 test('a spoken conversation listens again by itself when the answer has been said', async () => {
   const page = await spoken();
-  assert.equal(await records(page), 1, 'never while the answer is said');
+  assert.equal(await records(page), 2, 'it listens under the voice, so the person can cut in');
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'speaking', 'out of sight while the answer is said');
   await voiceSays(page, { kind: 'Done' });
-  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'record').length === 2);
+  assert.equal(await records(page), 2);
   assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
   assert.equal(await page.locator('.foot .detail').innerText(), 'Say the next question');
+});
+
+test('speaking over the answer cuts in: the voice is cut and the turn under it comes into view', async () => {
+  const page = await spoken();
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'speaking');
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'Recording' }));
+  await page.evaluate(() => window.__ch.record.onmessage({ kind: 'CutIn' }));
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  assert.equal(await page.locator('.foot .state').innerText(), 'Listening');
+  // the voice ends stopped by the app, and the new turn goes on to be asked
+  await voiceSays(page, { kind: 'Failed', text: 'Stopped.' });
+  assert.equal(await page.getAttribute('.card', 'data-talk'), 'listening');
+  await heard(page, 'And Italy?');
+  await page.waitForFunction(() => window.__calls.filter(c => c[0] === 'ask').length === 2);
+  assert.equal(await records(page), 2);
 });
 
 test('when nothing is heard again, the microphone goes off and stays off', async () => {
@@ -1039,9 +1055,10 @@ test('when nothing is heard again, the microphone goes off and stays off', async
 test('typing ends the hands-free conversation, also while it listens', async () => {
   let page = await spoken();
   await page.type('#q', 'x');
+  assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false }, 'the turn under the voice goes');
   await voiceSays(page, { kind: 'Done' });
   await page.waitForTimeout(300);
-  assert.equal(await records(page), 1, 'no listening after typing');
+  assert.equal(await records(page), 2, 'no listening after typing');
   await page.close();
   page = await spoken();
   await voiceSays(page, { kind: 'Done' });
@@ -1067,9 +1084,10 @@ test('Stop, Esc or New while it speaks: it never listens again', async () => {
     if (how === 'stop') await page.click('#stop');
     if (how === 'esc') await page.keyboard.press('Escape');
     if (how === 'new') await page.click('#fresh');
+    assert.deepEqual((await calls(page, 'finish_record')).at(-1)[1], { keep: false }, `${how}: the turn under the voice goes`);
     await voiceSays(page, { kind: 'Done' });
     await page.waitForTimeout(250);
-    assert.equal(await records(page), 1, how);
+    assert.equal(await records(page), 2, how);
     await page.close();
   }
 });
@@ -1095,7 +1113,7 @@ test('it never listens again while a picture is being drawn', async () => {
   await page.waitForFunction(() => window.__ch.draw);
   await voiceSays(page, { kind: 'Done' });
   await page.waitForTimeout(200);
-  assert.equal(await records(page), 1, 'no listening during the drawing');
+  assert.equal(await records(page), 2, 'no listening during the drawing');
   assert.equal(await page.getAttribute('.card', 'data-state'), 'drawing');
 });
 
