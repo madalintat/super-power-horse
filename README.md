@@ -80,21 +80,53 @@ Ready at http://127.0.0.1:4321/v1 (key: horse key)
 
 That is a 15B model answering at about 39 words a second on a 4 GB laptop graphics card.
 
-## Quick start
+## Install
 
-You need Linux on x86-64, [Rust](https://rustup.rs), and some GGUF models in `~/models`. An NVIDIA or AMD graphics card makes it fast; without one it runs on the processor.
+Linux on x86-64. An NVIDIA or AMD graphics card makes it fast; without one it runs on the processor. The bar and the dropdown need a desktop with layer-shell: Hyprland, Sway, KDE and most wlroots desktops do. GNOME gets its own fallback later.
 
-The app also needs WebKitGTK 4.1 and gtk-layer-shell (`sudo pacman -S webkit2gtk-4.1 gtk-layer-shell` on Arch), and a desktop that has layer-shell: Hyprland, Sway, KDE and most wlroots desktops do. GNOME gets its own fallback in a later slice.
+**Arch and Omarchy.** The package is built from the tagged release on GitHub:
+
+```sh
+git clone https://github.com/madalintat/super-power-horse
+cd super-power-horse/packaging/arch
+makepkg -si
+```
+
+That installs `horse`, its launcher entry and icon, and the Omarchy bar widget in `/usr/share/super-power-horse/omarchy`. To put the horse in the Omarchy bar:
+
+```sh
+mkdir -p ~/.config/omarchy/plugins
+ln -s /usr/share/super-power-horse/omarchy/superpowerhorse.horse ~/.config/omarchy/plugins/
+omarchy plugin enable superpowerhorse.horse --section right
+```
+
+To start it with the desktop on Omarchy, add `o.launch_on_start("horse")` to `~/.config/hypr/autostart.lua`.
+
+**Other Linux: the AppImage.** Download `Super Power Horse_<version>_amd64.AppImage` from the releases page, then:
+
+```sh
+chmod +x Super*Horse*.AppImage
+./Super*Horse*.AppImage            # the horse in your bar
+./Super*Horse*.AppImage serve      # or just the address
+```
+
+It needs FUSE to open itself; without it, add `--appimage-extract-and-run`.
+
+**From source.** You need [Rust](https://rustup.rs), WebKitGTK 4.1 and gtk-layer-shell (`sudo pacman -S webkit2gtk-4.1 gtk-layer-shell` on Arch):
 
 ```sh
 git clone https://github.com/madalintat/super-power-horse
 cd super-power-horse
 cargo build --release
-./target/release/horse          # the horse in your bar
-./target/release/horse serve    # or just the address, no window
+install -Dm755 target/release/horse ~/.local/bin/horse
+horse --version
 ```
 
-On first run `horse serve` downloads the official [llama.cpp](https://github.com/ggml-org/llama.cpp) build for your machine (CUDA, Vulkan or CPU), checks it against the fingerprint GitHub publishes, and starts it. If you already use llama.cpp's router with `~/.config/llama/models.ini`, your models and their settings are picked up as they are. Nothing is downloaded twice.
+**The first run.** Nothing big comes with the program. The first time it starts, horse downloads the official [llama.cpp](https://github.com/ggml-org/llama.cpp) engine for your machine into `~/.local/share/super-power-horse/engines` (about 650 MB for an NVIDIA card with its CUDA libraries, much less for Vulkan or the processor) and checks it against the fingerprint GitHub publishes. Then it shows what it found: models already on the computer are used as they are, and nothing else is fetched until you say so. **Get the starter pack** is 34 GB on a 4 GB card (talk, pictures, speech and a voice); **Just talk for now** is 1.7 GB. The drawing engine comes the first time you draw, and Kokoro (270 MB) the first time something is read aloud. Every download is checked, carries on where it stopped, and never replaces a file you have. After that it all runs offline: nothing you type, say or draw leaves the computer.
+
+Your existing llama.cpp setup is used as it is: if you have `~/.config/llama/models.ini`, your models and their settings are picked up, never changed.
+
+## Commands
 
 | Command | What it does |
 |---|---|
@@ -110,6 +142,7 @@ On first run `horse serve` downloads the official [llama.cpp](https://github.com
 | `horse listen F` | Writes down the words spoken in a recording or video, of any length |
 | `horse speak ...` | Says the words out loud; `-o F` writes them into the sound file F instead |
 | `horse quit` | Stops the running horse and its engine |
+| `horse --version` | Which version this is |
 
 ## Use it from any app
 
@@ -184,7 +217,7 @@ Leave `model` out and you get `talk`. When a better model lands on your machine,
 | ½ | 6. First run | Verified model downloads, sized for the machine: done. Starter packs: next |
 | ✓ | 7. Speak | Text read aloud |
 | ½ | 8. Connect | Anthropic-style API and `horse connect` setup: done. The Connect page in the full app: with slice 5 |
-| | 9. Packages | AUR, AppImage, KDE, Sway and GNOME |
+| ½ | 9. Packages | Arch package and AppImage: done. KDE, Sway and GNOME checks: next |
 
 Mac, Windows and video come after.
 
@@ -213,6 +246,7 @@ tools/check-connect.sh target/debug/horse   # /v1/messages for real, plain, stre
 tools/check-mic.sh target/debug/horse /tmp/shots speech.wav lighthouse  # the microphone written down, on a virtual microphone, never the room
 tools/check-talk.sh target/debug/horse /tmp/shots   # two spoken turns hands-free, answered aloud into a stand-in player, heard back, then the quiet end
 tools/check-choose.sh target/debug/horse /tmp/shots # the same with each voice chosen, and another model writing down speech
+tools/check-package.sh                      # builds the Arch package and the AppImage, runs each headless
 cargo test -p horse-core -- --ignored           # also downloads and checks the real engine
 cargo clippy --workspace --all-targets -- -D warnings
 ```

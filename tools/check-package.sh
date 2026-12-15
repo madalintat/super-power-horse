@@ -1,0 +1,59 @@
+#!/bin/sh
+# Builds the Arch package and the AppImage from this checkout's last commit
+# (uncommitted changes are not in them), then runs each horse headless with
+# its own home, settings and data: --version, models, key, quit. Nothing is
+# installed, published or downloaded at run time; the AppImage build fetches
+# Tauri's linuxdeploy tools into <out dir>/cache.
+# Needs makepkg, bsdtar and the Tauri CLI (cargo install tauri-cli, or TAURI=path).
+# usage: tools/check-package.sh [out dir]   (default target/package)
+set -eu
+ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+OUT=$(realpath -m "${1:-$ROOT/target/package}")
+REV=$(git -C "$ROOT" rev-parse HEAD)
+VER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/horse/Cargo.toml" | head -1)
+TAURI=${TAURI:-$(command -v cargo-tauri || echo "$HOME/.cache/sph-tools/tauri-cli/bin/cargo-tauri")}
+mkdir -p "$OUT"
+
+# runs horse ($@) as a stranger would: an empty home, no session, no desktop
+smoke() {
+  H=$(mktemp -d); chmod 700 "$H"; mkdir -p "$H/run"
+  run() { env -i ${APPIMAGE_EXTRACT_AND_RUN:+APPIMAGE_EXTRACT_AND_RUN=1} HOME="$H" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$H/run" LANG=C.UTF-8 "$@"; }
+  v=$(run "$@" --version)
+  [ "$v" = "horse $VER" ] || { echo "FAIL: --version said \"$v\", not \"horse $VER\""; exit 1; }
+  echo "$v"
+  run "$@" models
+  [ -n "$(run "$@" key)" ] || { echo "FAIL: no key"; exit 1; }
+  run "$@" quit
+  [ -s "$H/.config/super-power-horse/config.json" ] || { echo "FAIL: no settings written"; exit 1; }
+  [ ! -e "$H/.local/share/super-power-horse/engines" ] || { echo "FAIL: an engine was fetched"; exit 1; }
+  rm -rf "$H"
+}
+
+echo "== Arch package from $REV"
+A="$OUT/arch"; rm -rf "$A"; mkdir -p "$A/root"
+cp "$ROOT/packaging/arch/PKGBUILD" "$ROOT/packaging/arch/super-power-horse.install" "$A/"
+# the release builds from the tag on GitHub; this builds the local commit
+sed -i "s|^source=.*|source=(\"\$pkgname::git+file://$ROOT#commit=$REV\")|" "$A/PKGBUILD"
+# --nodeps: cargo may come from rustup rather than pacman; the libraries are checked below
+(cd "$A" && PKGDEST="$A" SRCDEST="$A/sources" BUILDDIR="$A/build" makepkg --cleanbuild --nodeps --noconfirm -f)
+PKG=$(ls "$A"/super-power-horse-"$VER"-*-x86_64.pkg.tar.* | grep -v debug)
+bsdtar -tf "$PKG" | grep -v '^\.' | sort
+bsdtar -xf "$PKG" -C "$A/root"
+missing=$(ldd "$A/root/usr/bin/horse" | grep 'not found' || true)
+[ -z "$missing" ] || { echo "FAIL: libraries missing: $missing"; exit 1; }
+command -v namcap >/dev/null && namcap "$A/PKGBUILD" "$PKG"
+smoke "$A/root/usr/bin/horse"
+ls -l "$PKG"
+
+echo "== AppImage"
+[ -x "$TAURI" ] || { echo "FAIL: no Tauri CLI at $TAURI (cargo install tauri-cli --version '^2' --locked)"; exit 1; }
+S="$OUT/appimage-src"; rm -rf "$S"; git clone -q "$ROOT" "$S"; git -C "$S" checkout -q "$REV"
+(cd "$S/crates/horse" && XDG_CACHE_HOME="$OUT/cache" CARGO_TARGET_DIR="$OUT/appimage-target" \
+  "$TAURI" build --bundles appimage \
+  --config '{"bundle":{"active":true,"icon":["icons/icon.png","../../packaging/super-power-horse.png"]}}')
+IMG=$(ls "$OUT"/appimage-target/release/bundle/appimage/*_"$VER"_amd64.AppImage)
+# FUSE 2 is often missing; the AppImage then unpacks itself to run
+export APPIMAGE_EXTRACT_AND_RUN=1
+smoke "$IMG"
+ls -l "$IMG"
+echo "PASS: the Arch package and the AppImage both build, and horse $VER runs from each with nothing of yours"
