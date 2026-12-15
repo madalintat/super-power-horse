@@ -1,7 +1,7 @@
 #!/bin/sh
 # Draws a real picture from the panel in an invisible headless sway: the
 # engine is fetched if needed, the steps arrive with previews, the picture is
-# saved in Pictures as a PNG, and Quit leaves no engine of either kind.
+# saved as a PNG in the check's own Pictures folder, and Quit leaves no engine of either kind.
 # usage: tools/check-draw.sh <horse binary> <screenshot dir> [description]
 set -eu
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); DO="draw:${3:-a lighthouse on a cliff at dusk, ink and watercolour}"
@@ -34,6 +34,7 @@ dbus-run-session -- sh -eu -c 'exec 2>>"$0/stderr.log"
   [ -n "$pic" ] || { echo "FAIL: no picture"; grep "selftest: Failed" "$0/horse.log"; exit 1; }
   file "$pic" | grep -q "PNG image data, 768 x 768" || { echo "FAIL: $pic is not a 768 x 768 PNG"; exit 1; }
   echo "picture: $pic"
+  case "$pic" in "$0"/pictures/*) ;; *) echo "FAIL: the picture went outside the check'"'"'s own folder"; exit 1 ;; esac
   sleep 1
   for e in llama-server sd-server; do n=$(mine $e | wc -l); [ "$n" = 0 ] || { echo "FAIL: $n $e left"; exit 1; }; done
   echo "PASS: drew a picture from the panel, step by step, saved it, Quit left no engine"
