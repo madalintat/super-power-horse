@@ -223,12 +223,17 @@ pub fn from_server(
     }
     ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(2))
+        // a stalled voice must not hold Stop; a busy one still sends within this
+        .timeout_read(QUIET)
         .build()
         .post(&format!("http://127.0.0.1:{port}/v1/audio/speech"))
         .set("Authorization", &format!("Bearer {key}"))
         .send_json(body)
         .map_err(|e| format!("The voice did not answer: {e}"))
 }
+
+/// The longest a voice server may go without sending sound.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// A sentence's sound as it comes: pieces of a WAV, an error before any, then the end.
 type Sound = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
@@ -276,12 +281,28 @@ pub fn speak_from(
                 });
                 if let Some(Ok(mut r)) = streamed {
                     let mut buf = vec![0u8; 16 << 10];
-                    while let Ok(n @ 1..) = std::io::Read::read(&mut r, &mut buf) {
-                        if stop.load(Ordering::SeqCst) || out.send(Ok(buf[..n].to_vec())).is_err() {
-                            return;
+                    let mut sent = false;
+                    let whole = loop {
+                        match std::io::Read::read(&mut r, &mut buf) {
+                            Ok(0) => break sent,
+                            Ok(n) => {
+                                if stop.load(Ordering::SeqCst)
+                                    || out.send(Ok(buf[..n].to_vec())).is_err()
+                                {
+                                    return;
+                                }
+                                sent = true;
+                            }
+                            Err(_) => break false,
                         }
+                    };
+                    if whole {
+                        continue;
                     }
-                    continue;
+                    server = None;
+                    if sent {
+                        continue; // part of it was said; llama-tts says the next ones
+                    }
                 }
                 server = None; // it failed once: llama-tts says the rest
                 let wav = scratch.path().join(format!("{i}.wav"));
@@ -403,6 +424,15 @@ printf '%s|' "$t" > "$o""#,
     /// A resident voice server: says each sentence as `RIFF<words>|`, in two pieces
     /// `gap` apart, and keeps what it was asked. `status` other than 200 refuses.
     fn fake_server(status: u16, gap: u64) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
+        fake_server_saying(status, gap, |w| vec!["RIFF".into(), format!("{w}|")])
+    }
+
+    /// `fake_server`, sending what `parts` makes of the words, the last piece `gap` late.
+    fn fake_server_saying(
+        status: u16,
+        gap: u64,
+        parts: fn(&str) -> Vec<String>,
+    ) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let got = Arc::new(Mutex::new(vec![]));
@@ -441,7 +471,7 @@ printf '%s|' "$t" > "$o""#,
                             Ok(c.len())
                         }
                     }
-                    let body = Two(vec!["RIFF".into(), format!("{words}|")], gap);
+                    let body = Two(parts(&words), gap);
                     let _ = crate::gateway::stream_reply(req, 200, "audio/wav", body);
                 });
             }
@@ -532,6 +562,59 @@ printf '%s|' "$t" > "$o""#,
         );
         stop.store(true, Ordering::SeqCst);
         assert_eq!(h.join().unwrap(), Err("Stopped.".to_string()));
+    }
+
+    /// Says THREE through `port` into a player that keeps what it hears; gives up after 8 s.
+    fn heard_from(port: u16) -> String {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("heard");
+        let player = fake(
+            d.path(),
+            "pw-play",
+            &format!("cat \"$1\" >> '{}'", log.display()),
+        );
+        let tts = fake_tts(d.path());
+        let v = voice(d.path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let said = speak(
+                &tts,
+                &v,
+                Some((port, "k".into())),
+                THREE,
+                &player,
+                &AtomicBool::new(false),
+            );
+            let _ = tx.send(said);
+        });
+        let said = rx
+            .recv_timeout(std::time::Duration::from_secs(8))
+            .expect("a stalled voice held the sentence");
+        assert_eq!(said, Ok(()));
+        std::fs::read_to_string(&log).unwrap()
+    }
+
+    #[test]
+    fn a_voice_server_that_stalls_ends_the_sentence_and_llama_tts_says_the_rest() {
+        let (port, got) = fake_server(200, 60_000);
+        assert_eq!(
+            heard_from(port),
+            "RIFFThe second one comes after it.|And a third.|"
+        );
+        assert_eq!(
+            got.lock().unwrap().len(),
+            1,
+            "a failed voice is not asked again"
+        );
+    }
+
+    #[test]
+    fn a_voice_server_that_answers_nothing_hands_the_sentence_to_llama_tts() {
+        let (port, _) = fake_server_saying(200, 0, |_| vec![]);
+        assert_eq!(
+            heard_from(port),
+            "The first sentence is right here.|The second one comes after it.|And a third.|"
+        );
     }
 
     #[test]

@@ -91,6 +91,19 @@ fn status(state: State<Shared>) -> Status {
     state.status.lock().unwrap().clone()
 }
 
+/// A spoken conversation uses Talk's own model when one is chosen and still here.
+fn talk_role(r: &horse_core::gateway::Routes, speak: Option<bool>) -> &'static str {
+    let own = r
+        .aliases
+        .get("talk-spoken")
+        .is_some_and(|id| r.ids.contains(id));
+    if speak == Some(true) && own {
+        "talk-spoken"
+    } else {
+        "talk"
+    }
+}
+
 /// Asks the everyday model; the answer comes back piece by piece on `on`,
 /// and is also said out loud as it comes when `speak` is set, with what the voice does on `voice`.
 /// Returns the id of the model that answers.
@@ -106,19 +119,7 @@ fn ask(
     if !matches!(*state.status.lock().unwrap(), Status::Ready) {
         return Err("Not ready yet.".into());
     }
-    // a spoken conversation uses Talk's own model when one is chosen
-    let has_own = state
-        .shelf
-        .routes()
-        .read()
-        .unwrap()
-        .aliases
-        .contains_key("talk-spoken");
-    let role = if speak == Some(true) && has_own {
-        "talk-spoken"
-    } else {
-        "talk"
-    };
+    let role = talk_role(&state.shelf.routes().read().unwrap(), speak);
     let model = state.shelf.resolve(role)?;
     let (port, key) = {
         let l = state.link.lock().unwrap();
@@ -577,6 +578,23 @@ mod tests {
             },
         );
         seen
+    }
+
+    #[test]
+    fn spoken_talk_uses_its_own_model_only_while_that_model_is_here() {
+        let mut r = horse_core::gateway::Routes::default();
+        r.aliases.insert("talk".into(), "small".into());
+        r.ids = vec!["small".into()];
+        assert_eq!(talk_role(&r, Some(true)), "talk");
+        r.aliases.insert("talk-spoken".into(), "gone".into());
+        assert_eq!(talk_role(&r, Some(true)), "talk", "its model was deleted");
+        r.ids.push("gone".into());
+        assert_eq!(talk_role(&r, Some(true)), "talk-spoken");
+        assert_eq!(
+            talk_role(&r, None),
+            "talk",
+            "typed questions use Ask's model"
+        );
     }
 
     #[test]

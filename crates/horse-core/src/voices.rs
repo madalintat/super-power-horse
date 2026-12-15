@@ -235,7 +235,23 @@ fn start(bin: &Path, voice: &Voice) -> Result<Server, String> {
             .call()
             .is_ok_and(|r| r.status() == 200)
         {
-            return Ok(s);
+            // the port could have been taken by another program: ours refuses
+            // a request without the key, and only then is the key sent
+            let models = format!("http://127.0.0.1:{port}/v1/models");
+            let status = |req: ureq::Request| match req.timeout(Duration::from_secs(2)).call() {
+                Ok(r) => r.status(),
+                Err(ureq::Error::Status(n, _)) => n,
+                Err(_) => 0,
+            };
+            let ours = matches!(s.child.try_wait(), Ok(None))
+                && status(ureq::get(&models)) == 401
+                && status(ureq::get(&models).set("Authorization", &format!("Bearer {}", s.key)))
+                    == 200;
+            return if ours {
+                Ok(s)
+            } else {
+                Err("Something that is not the voice answered on its port.".into())
+            };
         }
         if t.elapsed() > Duration::from_secs(60) {
             return Err("The voice did not start in time.".into());
@@ -260,6 +276,15 @@ fn owner(idle: Duration) -> mpsc::Sender<Ask> {
                     let alive = server
                         .as_mut()
                         .is_some_and(|s| s.voice == want && matches!(s.child.try_wait(), Ok(None)));
+                    // another voice in use is not cut off mid-sentence: the asker uses llama-tts
+                    if !alive
+                        && server.as_mut().is_some_and(|s| {
+                            Arc::strong_count(&s.held) > 1 && matches!(s.child.try_wait(), Ok(None))
+                        })
+                    {
+                        let _ = reply.send(Err("The voice is busy with another voice.".into()));
+                        continue;
+                    }
                     if !alive {
                         server = None; // the old voice stops before the new one starts
                         match start(&bin, &voice) {
@@ -485,10 +510,13 @@ mod tests {
 echo "$@" >> '{}/started'
 exec python3 -I -c '
 import sys, http.server
-port = int(sys.argv[sys.argv.index("--port") + 1])
+a = sys.argv
+port, key = int(a[a.index("--port") + 1]), a[a.index("--api-key") + 1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
-        s.send_response(200); s.end_headers(); s.wfile.write(b"ok")
+        # like llama-server: only /health is open without the key
+        ok = s.path == "/health" or s.headers.get("Authorization") == "Bearer " + key
+        s.send_response(200 if ok else 401); s.end_headers(); s.wfile.write(b"ok")
     def log_message(s, *a): pass
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 ' "$@"
@@ -536,17 +564,54 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         // held, it outlives the quiet time
         std::thread::sleep(Duration::from_millis(1000));
         assert!(alive(a.port));
-        // another voice replaces it
+        // another voice waits while this one is held: what it is saying is not cut off
+        let e = ask(&o, &bin, &v("zonos")).unwrap_err();
+        assert!(e.contains("busy"), "{e}");
+        assert!(alive(a.port));
+        // and replaces it once it is let go
+        let old = a.port;
+        drop(a);
         let c = ask(&o, &bin, &v("zonos")).unwrap();
-        assert_ne!(c.port, a.port);
-        assert!(!alive(a.port));
-        drop((a, c));
+        assert_ne!(c.port, old);
+        assert!(!alive(old));
+        drop(c);
         let t = Instant::now();
         let port = ask(&o, &bin, &v("zonos")).unwrap().port;
         while alive(port) && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(!alive(port), "stopped once nobody held it for a while");
+    }
+
+    #[test]
+    fn a_server_that_answers_without_the_key_is_not_taken_for_the_voice() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        // answers everything: not our llama-server, which wants the key
+        let bin = d.path().join("llama-server");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+exec python3 -I -c '
+import sys, http.server
+a = sys.argv
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200); s.end_headers(); s.wfile.write(b"ok")
+    def log_message(s, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(a[a.index("--port") + 1])), H).serve_forever()
+' "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let v = Voice {
+            model: "/x.gguf".into(),
+            mmproj: "/y.gguf".into(),
+            speaker: None,
+        };
+        let e = ask(&owner(Duration::from_secs(60)), &bin, &v).unwrap_err();
+        assert!(e.contains("not the voice"), "{e}");
     }
 
     #[test]

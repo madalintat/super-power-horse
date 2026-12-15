@@ -340,6 +340,8 @@ impl Gateway {
             return;
         }
         // fetched on first use, like the panel's Speak
+        // a chosen voice whose files were deleted gives way to Kokoro, like Speak
+        let chosen = chosen.filter(|v| v.model.exists() && v.mmproj.exists());
         let voice = match chosen.map_or_else(
             || crate::speak::ensure_voice(&models_dir, &mut |_, _| {}),
             Ok,
@@ -1073,7 +1075,7 @@ mod tests {
         let tts = d.path().join("llama-tts");
         std::fs::write(
             &tts,
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -m) m=\"$2\"; shift;; -p) t=\"$2\"; shift;; -o) o=\"$2\"; shift;; esac; shift; done\n[ -e \"$m\" ] || exit 1\nprintf 'RIFF%s' \"$t\" > \"$o\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&tts, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1091,6 +1093,13 @@ mod tests {
             .unwrap();
         assert_eq!(res.content_type(), "audio/wav");
         assert_eq!(res.into_string().unwrap(), "RIFFGood morning");
+        // a chosen voice whose files were deleted gives way to Kokoro
+        g.routes.write().unwrap().voice = Some(crate::speak::Voice {
+            model: d.path().join("gone.gguf"),
+            mmproj: d.path().join("mmproj-gone.gguf"),
+            speaker: None,
+        });
+        assert_eq!(speech(r#"{"input":"Hi"}"#).status, 200);
         assert_eq!(speech(r#"{"model":"speak"}"#).status, 400);
         let long = serde_json::json!({"input": "a".repeat(4097)}).to_string();
         assert_eq!(speech(&long).status, 413);
@@ -1110,10 +1119,11 @@ mod tests {
 exec python3 -I -c '
 import sys, json, http.server
 a = sys.argv
-port, model = int(a[a.index("--port") + 1]), a[a.index("-m") + 1]
+port, model, key = int(a[a.index("--port") + 1]), a[a.index("-m") + 1], a[a.index("--api-key") + 1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
-        s.send_response(200); s.end_headers(); s.wfile.write(b"ok")
+        ok = s.path == "/health" or s.headers.get("Authorization") == "Bearer " + key
+        s.send_response(200 if ok else 401); s.end_headers(); s.wfile.write(b"ok")
     def do_POST(s):
         v = json.loads(s.rfile.read(int(s.headers["Content-Length"])))
         body = ("RIFF" + model.rsplit("/", 1)[-1] + ":" + str(v.get("voice")) + ":" + v["input"] + ":" + str(v.get("stream_format"))).encode()
@@ -1125,10 +1135,15 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         )
         .unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let voice = |n: &str, speaker: Option<&str>| crate::speak::Voice {
-            model: d.path().join(format!("{n}.gguf")),
-            mmproj: d.path().join(format!("mmproj-{n}.gguf")),
-            speaker: speaker.map(String::from),
+        let voice = |n: &str, speaker: Option<&str>| {
+            let v = crate::speak::Voice {
+                model: d.path().join(format!("{n}.gguf")),
+                mmproj: d.path().join(format!("mmproj-{n}.gguf")),
+                speaker: speaker.map(String::from),
+            };
+            std::fs::write(&v.model, "").unwrap();
+            std::fs::write(&v.mmproj, "").unwrap();
+            v
         };
         {
             let mut r = g.routes.write().unwrap();
