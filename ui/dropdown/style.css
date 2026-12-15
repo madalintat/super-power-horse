@@ -58,14 +58,14 @@ body { font: 400 15px/1.5 var(--font-ui); color: var(--color-ink); -webkit-font-
 .pick:focus-visible, .stop:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; }
 .pick[aria-pressed="true"] { color: var(--color-paper); background: var(--color-ink); border-color: var(--color-ink); }
 .pick:disabled { color: var(--color-ink-3); border-color: var(--color-clear); cursor: default; }
-.foot { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-top: 1px solid var(--color-rule); min-height: 56px; }
+.foot { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-top: 1px solid var(--color-rule); min-height: 56px; }
 .foot svg.horse { width: 44px; height: 25px; flex: none; }
 svg.horse path { fill: none; stroke-width: 1.3px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 svg.rest path { stroke: var(--color-ink); }
 svg.work path { stroke: var(--color-pen); }
 .status { flex: 1; margin: 0; display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
-.state { font-weight: 500; }
-.detail { color: var(--color-ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state { font-weight: 500; white-space: nowrap; }
+.detail { color: var(--color-ink-3); font-size: 13px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .detail:empty { display: none; }
 .stop { display: none; }
 .card[data-state="asking"] .stop { display: inline-block; }
@@ -200,3 +200,6 @@ button.top:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 
 .run.quiet { font-size: 14px; color: var(--color-ink-3); }
 .run .acts, .gap .acts { margin-top: var(--s2); }
 .tasks-title[hidden], .tasks[hidden] { display: none; }
+/* the footer's buttons sit close, so what the machine is doing has the room */
+.foot .plain { padding: var(--s1) var(--s2); }
+.foot svg.horse { margin-right: var(--s1); }

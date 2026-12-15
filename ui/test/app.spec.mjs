@@ -279,3 +279,15 @@ test('This computer shows Running now, Missing, and the memory used and free, li
   assert.doesNotMatch(await page.locator('.mem').innerText(), /graphics card/i);
   assert.equal(await page.evaluate(() => window.__calls.length), n);
 });
+
+test('every screen of the full app says what the machine is doing, and the horse works while it does', async () => {
+  const page = await open();
+  await page.waitForFunction(() => window.__now);
+  await page.evaluate(n => window.__now.onmessage(n), NOW);
+  await page.waitForFunction(() => document.querySelector('.doing-now').textContent === 'Loading minicpm5 · 42%');
+  assert.equal(await page.locator('.mark svg').getAttribute('class'), 'horse work');
+  await page.screenshot({ path: `${SHOTS}/app-doing-now.png` });
+  await page.evaluate(n => window.__now.onmessage({ ...n, line: { state: 'Ready', detail: 'minicpm5 in memory', level: 'rest', text: 'Ready, minicpm5 in memory' } }), NOW);
+  await page.waitForFunction(() => document.querySelector('.doing-now').textContent === 'Ready, minicpm5 in memory');
+  assert.equal(await page.locator('.mark svg').getAttribute('class'), 'horse rest');
+});

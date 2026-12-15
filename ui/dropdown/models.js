@@ -56,7 +56,8 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
 
   /* your models */
   function liveText(st) {
-    if (st.kind === 'Loaded') return 'On the card';
+    // loaded is in memory: on the card, in the computer's memory, or both
+    if (st.kind === 'Loaded') return 'Loaded';
     if (st.kind === 'Loading') return `Loading ${Math.round((st.progress || 0) * 100)}%`;
     return '';
   }
@@ -101,8 +102,9 @@ export function setupModels({ invoke, Channel, busy, foot, onChange = () => {}, 
     m.state = state;
     busy('load', mine.some(x => x.state.kind === 'Loading'));
     if (state.kind === 'Loading') foot('Loading', `${id}, ${Math.round((state.progress || 0) * 100)}%`);
-    else if (state.kind === 'Loaded') foot('On the card', id);
-    else foot('Ready', `${id} is off the card`);
+    // once loaded or unloaded the footer says Ready with what is in memory, kept up to date by the app
+    else if (state.kind === 'Loaded') foot('Ready', `${id} is loaded`);
+    else foot('Ready', `${id} is unloaded`);
     if (mode === 'mine') draw();
   }
 

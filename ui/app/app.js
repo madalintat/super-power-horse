@@ -1,6 +1,6 @@
 // The full app: the stack of sheets, the open sheet, its facts, and This computer.
 // Everything a sheet holds is shown as text or a picture, never parsed as HTML.
-import { HORSE, HORSE_VIEWBOX, STILL } from '../horse.js';
+import { HORSE, HORSE_VIEWBOX, STILL, GALLOP } from '../horse.js';
 import { render } from '../markdown.js';
 import { trace } from '../trace.js';
 import { setupRoles } from '../roles.js';
@@ -228,7 +228,17 @@ function drawRunning() {
   drawMemory();
 }
 drawRunning();
-watchNow(invoke, Channel, n => { now = n; drawRunning(); });
+/* the mark says what the machine is doing on every screen; its horse runs while it works */
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let gallop = null;
+function drawLine() {
+  $('.doing-now').textContent = now?.line?.text ?? '';
+  const work = now?.line?.level === 'work';
+  horse.setAttribute('class', work ? 'horse work' : 'horse rest');
+  if (work && !gallop && !reduce) { let f = 0; gallop = setInterval(() => horse.querySelector('path').setAttribute('d', HORSE[GALLOP[f++ % GALLOP.length]]), 85); }
+  if (!work && gallop) { clearInterval(gallop); gallop = null; horse.querySelector('path').setAttribute('d', HORSE[STILL]); }
+}
+watchNow(invoke, Channel, n => { now = n; drawRunning(); drawLine(); });
 
 // the keys start in the stack
 let loading = load(undefined, true).finally(() => { loading = null; });

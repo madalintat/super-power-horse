@@ -63,6 +63,7 @@ function paint() {
   if (selftest?.startsWith('states') && (stateEl.textContent !== s || detailEl.textContent !== d)) invoke('selftest_step', { step: `foot ${s} ${d}` });
   stateEl.textContent = s;
   detailEl.textContent = d;
+  detailEl.title = d;
   busy('machine', machine && line.level === 'work');
 }
 
@@ -681,7 +682,7 @@ const shelf = setupModels({
   },
 });
 $('#models').addEventListener('click', () => shelf.show());
-$('#sheets').addEventListener('click', () => invoke('open_sheets'));
+$('#sheets').addEventListener('click', () => invoke('open_sheets').catch(e => foot('Not opened', String(e))));
 const first = setupFirstRun({
   invoke, Channel, busy, foot,
   // the first-run check (HORSE_SELFTEST=first): say the sheet is up and what it offers

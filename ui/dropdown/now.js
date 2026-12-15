@@ -61,7 +61,7 @@ export function drawNow(running, missing, now, ctx) {
     }
     return li;
   }));
-  if (!things.length) running.append(el('li', 'row run quiet', now ? 'Nothing is running. Models load when they are asked.' : 'Looking…'));
+  if (!things.length) running.append(el('li', 'row run quiet', now ? 'Nothing is running. Models load when they are asked.' : 'Finding out what is running…'));
   const gaps = now?.missing || [];
   missing.replaceChildren(...gaps.map(m => {
     const li = el('li', 'row gap');

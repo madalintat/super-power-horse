@@ -264,7 +264,7 @@ test('the models view lists every model, what it is for, and what is on the card
   const talk = row(page, 'minicpm5-15b-a2.5b');
   assert.equal(await talk.locator('.name').innerText(), 'minicpm5-15b-a2.5b');
   assert.equal(await talk.locator('.role').allInnerTexts().then(t => t.join(',')), 'Ask');
-  assert.equal(await talk.locator('.live').innerText(), 'On the card');
+  assert.equal(await talk.locator('.live').innerText(), 'Loaded');
   assert.match(await talk.locator('.meta').innerText(), /9\.1 GB/);
   const careful = row(page, 'qwen3.6-35b-a3b-fast');
   assert.equal(await careful.locator('.role').allInnerTexts().then(t => t.join(',')), 'Careful,Pictures');
@@ -396,7 +396,7 @@ test('loading shows live progress, then on the card', async () => {
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
   await page.screenshot({ path: `${SHOTS}/dropdown-models-loading.png` });
   await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loaded' } }));
-  assert.equal(await r.locator('.live').innerText(), 'On the card');
+  assert.equal(await r.locator('.live').innerText(), 'Loaded');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
 });
 
