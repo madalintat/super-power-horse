@@ -162,7 +162,20 @@ fn voice(
         let said = (|| {
             let cfg = config::load_or_create()?;
             let mut shown = u64::MAX;
+            let mut fetching: Option<horse_core::status::Downloading> = None;
             let mut progress = |done: u64, total: u64| {
+                fetching
+                    .get_or_insert_with(|| {
+                        horse_core::status::Downloading::start(
+                            "voice",
+                            "Getting the voice ready",
+                            None,
+                        )
+                    })
+                    .progress(done, total);
+                if done >= total {
+                    fetching = None;
+                }
                 if done >> 20 != shown {
                     shown = done >> 20;
                     let _ = on.send(Said::Waiting {

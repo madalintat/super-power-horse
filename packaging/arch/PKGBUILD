@@ -1,0 +1,52 @@
+# Maintainer: madalintat <madalintat@users.noreply.github.com>
+pkgname=super-power-horse
+pkgver=0.9.0
+pkgrel=1
+pkgdesc='Every kind of AI, running on your own computer: talk, draw, listen, read aloud'
+arch=('x86_64')
+url='https://github.com/madalintat/super-power-horse'
+license=('MIT')
+# libayatana-appindicator is loaded at run time for the tray icon
+depends=('webkit2gtk-4.1' 'gtk3' 'gtk-layer-shell' 'libayatana-appindicator'
+         'cairo' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'dbus' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'git')
+optdepends=('ffmpeg: recordings and videos into words'
+            'pipewire-audio: Read aloud and Talk (pw-play)'
+            'xdg-utils: open pictures and folders'
+            'nvidia-utils: find an NVIDIA graphics card'
+            'omarchy: the horse in the Omarchy bar (see the install message)')
+install=super-power-horse.install
+options=('!lto')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # custom-protocol: the release build, as `cargo tauri build` makes it
+  cargo build --frozen --release -p horse --features tauri/custom-protocol
+}
+
+check() {
+  cd "$pkgname"
+  [ "$(target/release/horse --version)" = "horse $pkgver" ]
+}
+
+package() {
+  cd "$pkgname"
+  # the dropdown and full app pages are built into the binary
+  install -Dm755 target/release/horse "$pkgdir/usr/bin/horse"
+  install -Dm644 packaging/super-power-horse.desktop "$pkgdir/usr/share/applications/super-power-horse.desktop"
+  install -Dm644 packaging/super-power-horse.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/super-power-horse.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
+  # the Omarchy bar widget, linked into ~/.config/omarchy/plugins by whoever wants it
+  install -d "$pkgdir/usr/share/$pkgname/omarchy"
+  cp -r desktop/omarchy/superpowerhorse.horse "$pkgdir/usr/share/$pkgname/omarchy/"
+}

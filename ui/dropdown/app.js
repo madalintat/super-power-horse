@@ -7,6 +7,7 @@ import { setupDrawing } from './drawing.js';
 import { setupLive } from './live.js';
 import { placeCard } from './place.js';
 import { trace, clear } from './trace.js';
+import { watchNow } from './now.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = s => document.querySelector(s);
@@ -46,32 +47,53 @@ function busy(reason, on) {
   if ((reasons.size > 0) !== working) setWorking(reasons.size > 0);
 }
 
+/* the footer: what the page is doing, unless the machine is doing something it does not
+   know about (loading, unloading, downloading, starting the voice), which comes first */
+let own = ['Getting ready', ''], line = null;
+const PAGE_KNOWS = new Set(['Listening', 'Speaking', 'Drawing']);
 function foot(state, detail = '') {
-  stateEl.textContent = state;
-  detailEl.textContent = detail;
+  own = [state, detail];
+  paint();
+}
+function paint() {
+  // work always comes first; a failure only when the page has nothing of its own to say
+  const atRest = card.dataset.state === 'rest' && card.dataset.view !== 'first';
+  const machine = line && !PAGE_KNOWS.has(line.state) && (line.level === 'work' || (line.level === 'fail' && atRest));
+  let [s, d] = machine ? [line.state, line.detail] : own;
+  if (!machine && line && s === 'Ready' && status.kind === 'Ready') d = line.detail;
+  // the states check (HORSE_SELFTEST=states:<question>) hears every change of the footer
+  if (selftest?.startsWith('states') && (stateEl.textContent !== s || detailEl.textContent !== d)) invoke('selftest_step', { step: `foot ${s} ${d}` });
+  stateEl.textContent = s;
+  detailEl.textContent = d;
+  detailEl.title = d;
+  busy('machine', machine && line.level === 'work');
 }
 
 function show(s) {
   card.dataset.state = s;
 }
 
-/* the engine's state */
-async function poll() {
-  try { status = await invoke('status'); } catch { status = { kind: 'Failed', text: 'The app is not answering.' }; }
-  if (card.dataset.state === 'asking') return setTimeout(poll, 2000);
+/* the engine's state: looked at when it changes, never polled at rest */
+let retry = null;            // one look again after the answer, however often the engine changes meanwhile
+async function poll(st = status) {
+  status = st;
+  if (card.dataset.state === 'asking') {
+    retry ??= setTimeout(() => { retry = null; poll(status); }, 2000);
+    return;
+  }
   const was = lastKind;
   lastKind = status.kind;
   if (status.kind === 'Starting') {
     busy('start', true);
     foot('Getting ready', pending ? 'Your question goes in as soon as it is' : status.text);
-    return setTimeout(poll, 400);
+    return;
   }
   if (status.kind === 'Failed') {
     busy('start', false);
     // no model to talk to: the first-run sheet says what to do instead
     if (!(await first.check())) foot('Could not start', status.text);
     else first.failed(status.text);
-    return setTimeout(poll, 2000);
+    return;
   }
   busy('start', false);
   first.done();
@@ -129,6 +151,10 @@ async function poll() {
     selftest = 'talking';
     talkPress();
   }
+  if (selftest?.startsWith('states:')) {
+    pending = selftest.slice(7);
+    selftest = 'states';
+  }
   if (selftest?.startsWith('ask:')) {
     pending = selftest.slice(4);
     selftest = 'asked';
@@ -142,7 +168,34 @@ async function poll() {
   } else if (card.dataset.state === 'rest' && card.dataset.view === 'ask') {
     foot('Ready', 'Ask anything');
   }
-  setTimeout(poll, 2000);
+}
+
+/* the states check: after the answer, Running now; then Unload the model from there, see it go, quit */
+async function statesCheck(model) {
+  const step = t => invoke('selftest_step', { step: t });
+  const until = async (ok, ms = 60000) => { for (let t = 0; t < ms && !ok(); t += 250) await new Promise(r => setTimeout(r, 250)); return ok(); };
+  selftest = 'states-after';
+  step('done');
+  await new Promise(r => setTimeout(r, 2000));
+  shelf.show();
+  const row = () => document.querySelector(`.running .run[data-kind="model"][data-id="${CSS.escape(model)}"]`);
+  await until(() => row()?.dataset.state === 'Ready');
+  step(`shelf ${row()?.querySelector('.meta')?.textContent}`);
+  await new Promise(r => setTimeout(r, 3000));
+  row()?.querySelector('button.act')?.click();
+  step('unload');
+  step((await until(() => !row())) ? 'unloaded' : 'still there');
+  await new Promise(r => setTimeout(r, 3000));
+  step('quit');
+}
+
+/* the app's live picture: the engine, the footer's line, Running now */
+function onNow(n) {
+  if (n.line) line = n.line;
+  if (n.running) shelf.now(n);
+  const was = JSON.stringify(status);
+  if (n.engine && JSON.stringify(n.engine) !== was) poll(n.engine);
+  else paint();
 }
 
 /* the conversation: a finished turn moves up the sheet, newest at the bottom */
@@ -154,16 +207,34 @@ function archive() {
   old.querySelector('.answer').className = 'a';
   old.querySelector('#hatch')?.remove();
   const fig = old.querySelector('figure'), img = fig.querySelector('img');
-  if (fig.hidden || !img || img.hidden) fig.remove(); else fig.className = 'picture';
+  if (fig.hidden || !img || img.hidden) fig.remove(); else { fig.className = 'picture'; fig.dataset.path = drawing.path || ''; }
   // an answer still being read takes its Stop reading up with it; the new answer starts unread
   if (reading?.btn === aloud) { reading.btn = old.querySelector('.aloud'); setAloud(aloud, false); }
   else setAloud(old.querySelector('.aloud'), false);
   past.append(old);
+  lighten();
   asked.textContent = '';
   answer.textContent = '';
   aloud.hidden = true;
   drawing.clear();
   stick = true;
+}
+
+// only the last 3 pictures stay on the sheet as images (the page may show only PNG data, not
+// files); older ones become a line that opens the saved file
+const KEEP_PICTURES = 3;
+function lighten() {
+  const pics = past.querySelectorAll('figure.picture');
+  for (const fig of [...pics].slice(0, -KEEP_PICTURES)) {
+    const line = document.createElement('p'), open = document.createElement('button');
+    line.className = 'picture-line';
+    line.textContent = `Picture: ${fig.querySelector('img').alt} — `;
+    open.className = 'plain'; open.type = 'button'; open.textContent = 'Open';
+    const path = fig.dataset.path;
+    open.addEventListener('click', () => invoke('open_picture', { path }).catch(e => foot('Not opened', String(e))));
+    line.append(open);
+    fig.replaceWith(line);
+  }
 }
 
 let stick = true;            // follow the newest words, unless the person scrolled up to read
@@ -274,6 +345,7 @@ function finish(me, error) {
     localStorage.setItem('horse.trace', String(seed));
     drawTrace(seed, true);
   }
+  if (selftest === 'states') statesCheck(me.model);
   if (selftest === 'asked') {
     invoke('selftest_step', { step: 'done' });
     setTimeout(() => invoke('selftest_step', { step: 'quit' }), 4000);
@@ -620,6 +692,8 @@ sheet.addEventListener('click', e => {
 window.__TAURI__.event?.listen('tauri://drag-drop', e => {
   const path = e.payload?.paths?.[0];
   if (!path || card.dataset.state === 'asking' || drawing.active || hearing) return;
+  // a name that is not UTF-8 arrives with its unreadable letters replaced, so that file cannot be found
+  if (path.includes('\uFFFD')) return foot('Not written down', 'This file\'s name has letters that cannot be read. Rename it and drop it again.');
   hear(path);
 });
 
@@ -663,7 +737,7 @@ const shelf = setupModels({
   },
 });
 $('#models').addEventListener('click', () => shelf.show());
-$('#sheets').addEventListener('click', () => invoke('open_sheets'));
+$('#sheets').addEventListener('click', () => invoke('open_sheets').catch(e => foot('Not opened', String(e))));
 const first = setupFirstRun({
   invoke, Channel, busy, foot,
   // the first-run check (HORSE_SELFTEST=first): say the sheet is up and what it offers
@@ -740,4 +814,8 @@ input.focus();
 placeCard(card, invoke);
 // a page started again (a reload) must not leave a recording on that it cannot see
 invoke('finish_record', { keep: false });
-invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; }).finally(poll);
+invoke('selftest_step', { step: 'start' }).then(t => { selftest = t; })
+  .finally(async () => {
+    try { await poll(await invoke('status')); } catch { await poll({ kind: 'Failed', text: 'The app is not answering.' }); }
+    watchNow(invoke, Channel, onNow);
+  });

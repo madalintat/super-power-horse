@@ -149,10 +149,11 @@ fn refusal(said: &str) -> String {
     format!("The engine could not listen: {said}")
 }
 
-fn ffmpeg(args: &[&str]) -> Result<std::process::Output, String> {
+// arguments as the OS gives them, so a file name that is not UTF-8 reaches ffmpeg as it is
+fn ffmpeg(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Result<std::process::Output, String> {
     Command::new("ffmpeg")
         .args(["-nostdin", "-hide_banner"])
-        .args(args)
+        .args(args.iter().map(|a| a.as_ref()))
         .output()
         .map_err(|_| "Listening needs ffmpeg. Install it and try again.".to_string())
 }
@@ -183,17 +184,16 @@ pub fn listen(
     if !file.is_file() {
         return Err(format!("There is no file at {}.", file.display()));
     }
-    let input = file.to_string_lossy();
     let found = ffmpeg(&[
-        "-i",
-        &input,
-        "-map",
-        "0:a:0",
-        "-af",
-        "silencedetect=noise=-30dB:d=0.4",
-        "-f",
-        "null",
-        "-",
+        &"-i",
+        &file,
+        &"-map",
+        &"0:a:0",
+        &"-af",
+        &"silencedetect=noise=-30dB:d=0.4",
+        &"-f",
+        &"null",
+        &"-",
     ])?;
     let said = String::from_utf8_lossy(&found.stderr);
     let length = duration(&said).filter(|_| found.status.success());
@@ -210,26 +210,25 @@ pub fn listen(
             return Err("Stopped.".into());
         }
         let (a, len) = (format!("{a:.3}"), format!("{:.3}", b - a));
-        let out = wav.to_string_lossy();
         let made = ffmpeg(&[
-            "-v",
-            "error",
-            "-y",
-            "-ss",
+            &"-v",
+            &"error",
+            &"-y",
+            &"-ss",
             &a,
-            "-t",
+            &"-t",
             &len,
-            "-i",
-            &input,
-            "-map",
-            "0:a:0",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            &out,
+            &"-i",
+            &file,
+            &"-map",
+            &"0:a:0",
+            &"-ac",
+            &"1",
+            &"-ar",
+            &"16000",
+            &"-c:a",
+            &"pcm_s16le",
+            &wav,
         ])?;
         if !made.status.success() {
             return Err(format!("Could not read the sound in {name}."));
@@ -572,6 +571,29 @@ size=N/A time=00:01:10.32 bitrate=N/A speed=2.31e+03x elapsed=0:00:00.00
             assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16000);
             assert!(wav.len() < 44 + 30 * 32000 + 1000);
         }
+    }
+
+    #[test]
+    fn a_recording_whose_name_is_not_utf8_is_written_down() {
+        use std::os::unix::ffi::OsStrExt;
+        if !ffmpeg() {
+            return eprintln!("skipped: no ffmpeg");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let odd = d
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"caf\xe9 talk.wav"));
+        std::fs::rename(recording(d.path()), &odd).unwrap();
+        let (port, _heard) = fake();
+        let words = listen(
+            &odd,
+            port,
+            "k",
+            "listen",
+            &mut |_, _| {},
+            &AtomicBool::new(false),
+        );
+        assert_eq!(words.unwrap(), "piece 1 piece 2 piece 3");
     }
 
     #[test]

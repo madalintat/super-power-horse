@@ -7,7 +7,8 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 
 const ROOT = path.resolve(import.meta.dirname, '../dropdown');
-const SHOTS = path.resolve(import.meta.dirname, '../../docs/design/screens');
+// screenshots go to a scratch folder; SHOTS_TO_DOCS=1 refreshes the committed ones in docs/design/screens
+const SHOTS = path.resolve(import.meta.dirname, process.env.SHOTS_TO_DOCS === '1' ? '../../docs/design/screens' : 'shots');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 let server, browser, url;
 
@@ -43,6 +44,16 @@ async function open(script) {
       core: { Channel, invoke: async (cmd, args) => {
       window.__calls.push([cmd, args]);
       if (cmd === 'status') return window.__status ?? s.status[Math.min(n++, s.status.length - 1)];
+      // the app pushes the engine's state when it changes; here the script's list plays out
+      if (cmd === 'watch_now') {
+        window.__ch.now = args.on;
+        let last = null;
+        setInterval(() => {
+          const st = window.__status ?? s.status[Math.min(n++, s.status.length - 1)];
+          if (JSON.stringify(st) !== last) { last = JSON.stringify(st); args.on.onmessage({ engine: st }); }
+        }, 200);
+        return null;
+      }
       if (cmd === 'ask') {
         window.__ch.voice = args.voice;
         s.pieces.forEach((p, i) => setTimeout(() => args.on.onmessage(p), 60 * (i + 1)));
@@ -249,11 +260,11 @@ const row = (page, id) => page.locator(`.row[data-id="${id}"]`);
 
 test('the models view lists every model, what it is for, and what is on the card', async () => {
   const page = await openShelf();
-  assert.equal(await page.locator('.row').count(), 3);
+  assert.equal(await page.locator('.rows > .row').count(), 3);
   const talk = row(page, 'minicpm5-15b-a2.5b');
   assert.equal(await talk.locator('.name').innerText(), 'minicpm5-15b-a2.5b');
   assert.equal(await talk.locator('.role').allInnerTexts().then(t => t.join(',')), 'Ask');
-  assert.equal(await talk.locator('.live').innerText(), 'On the card');
+  assert.equal(await talk.locator('.live').innerText(), 'Loaded');
   assert.match(await talk.locator('.meta').innerText(), /9\.1 GB/);
   const careful = row(page, 'qwen3.6-35b-a3b-fast');
   assert.equal(await careful.locator('.role').allInnerTexts().then(t => t.join(',')), 'Careful,Pictures');
@@ -291,11 +302,11 @@ test('Models starts with the roles: each job in plain words, and the model doing
   assert.equal(await task(page, 'talk').locator('.now').innerText(), 'minicpm5-15b-a2.5b');
   assert.equal(await task(page, 'talk-spoken').locator('.now').innerText(), 'The same as typed questions');
   assert.equal(await task(page, 'voice').locator('.now').innerText(), 'Kokoro-82M-GGUF');
-  // the roles come before the models, in the same list
-  const first = await page.evaluate(() => document.querySelector('.rows').firstElementChild.className);
-  assert.equal(first, 'tasks-item');
-  assert.equal(await page.locator('.row').count(), 3);
-  assert.ok(!(await page.locator('.tasks').innerText()).match(/ASR|TTS|STT/));
+  // what is running comes first, then the roles, then the models, in the same list
+  const first = await page.evaluate(() => [...document.querySelector('.rows').children].slice(0, 2).map(e => e.className));
+  assert.deepEqual(first, ['tasks-item now-item', 'tasks-item']);
+  assert.equal(await page.locator('.rows > .row').count(), 3);
+  assert.ok(!(await page.locator('#roles').innerText()).match(/ASR|TTS|STT/));
   await page.screenshot({ path: `${SHOTS}/dropdown-roles.png` });
 });
 
@@ -385,7 +396,7 @@ test('loading shows live progress, then on the card', async () => {
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse work');
   await page.screenshot({ path: `${SHOTS}/dropdown-models-loading.png` });
   await page.evaluate(() => window.__ch.watch_models.onmessage({ id: 'lfm3-1.7b', state: { kind: 'Loaded' } }));
-  assert.equal(await r.locator('.live').innerText(), 'On the card');
+  assert.equal(await r.locator('.live').innerText(), 'Loaded');
   assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest');
 });
 
@@ -576,6 +587,25 @@ test('done: the picture, saved, with Open and Again', async () => {
   assert.equal((await calls(page, 'draw'))[1][1].prompt, 'a red fox asleep in the snow');
 });
 
+test('only the last 3 pictures stay pictures; older ones are a line that opens the saved file', async () => {
+  const page = await drawing('picture 1');
+  const png = await PNG(page);
+  for (let i = 1; i <= 5; i++) {
+    if (i > 1) { await page.fill('#q', `picture ${i}`); await page.press('#q', 'Enter'); }
+    await page.waitForFunction(k => window.__calls.filter(c => c[0] === 'draw').length === k, i);
+    await page.evaluate(([p, k]) => window.__ch.draw.onmessage({ kind: 'Done', path: `/p/${k}.png`, image: p }), [png, i]);
+    await page.waitForSelector('.card[data-state="drawn"]');
+  }
+  // the newest is on the turn, 3 of the 4 above it are still pictures
+  assert.equal(await page.locator('.past .picture img').count(), 3);
+  assert.equal(await page.locator('.past img[src^="data:"]').count(), 3);
+  const old = page.locator('.past .picture-line');
+  assert.equal(await old.count(), 1);
+  assert.match(await old.innerText(), /Picture: picture 1/);
+  await old.locator('button').click();
+  assert.deepEqual((await calls(page, 'open_picture'))[0][1], { path: '/p/1.png' });
+});
+
 test('a picture that fails says why, and Stop stops it', async () => {
   const page = await drawing();
   await page.click('#stop');
@@ -741,6 +771,17 @@ test('a file dropped on the panel is written down', async () => {
   assert.equal((await calls(page, 'listen_file'))[0][1].path, '/home/u/a.ogg');
   assert.equal(await page.locator('.foot .state').innerText(), 'Writing down');
   assert.equal(await page.getAttribute('.pick[data-mode="ask"]', 'aria-pressed'), 'true', 'the choice is left as it was');
+});
+
+test('a dropped file whose name cannot be read says so plainly, and nothing is written down', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__events?.['tauri://drag-drop']);
+  // the desktop hands over a name that is not UTF-8 with its unreadable letters replaced
+  await page.evaluate(() => window.__events['tauri://drag-drop']({ payload: { paths: ['/home/u/caf\uFFFD.wav'] } }));
+  await page.waitForSelector('.foot .state:text("Not written down")');
+  assert.match(await page.locator('.foot .detail').innerText(), /name.*rename it/i);
+  assert.equal((await calls(page, 'listen_file')).length, 0);
 });
 
 test('Stop while writing down asks the app to stop', async () => {
@@ -1496,4 +1537,182 @@ test('first run by keyboard: the starter pack has focus, Tab reaches just talk, 
   assert.equal((await calls(page, 'get_pack'))[0][1].which, 'talk');
   await page.keyboard.press('Escape');
   assert.equal((await calls(page, 'hide_panel')).length, 1);
+});
+
+/* states: the app's live picture of what the machine is doing */
+const GBs = 2 ** 30;
+const LINE = (state, detail, level = 'work') => ({ state, detail, level, text: `${state} ${detail}` });
+const RUNNING = [
+  { kind: 'model', id: 'minicpm5-15b-a2.5b', name: 'minicpm5-15b-a2.5b, answers what you type', state: 'Ready', progress: null, text: 'Ready, 3.0 GB on the graphics card, 300 MB in memory', gpu: 3 * GBs, ram: 300 * 2 ** 20, act: { label: 'Unload', cmd: 'unload', id: 'minicpm5-15b-a2.5b' } },
+  { kind: 'download', id: 'models', name: 'Downloading LFM3 1.7B', state: 'Downloading', progress: 0.48, text: '310/650 MB, 10 MB/s, 34 s left', gpu: 0, ram: 0, act: { label: 'Stop', cmd: 'stop_download', id: 'models' } },
+  { kind: 'voice', id: 'voice', name: 'The voice', state: 'Starting', progress: null, text: 'Starting, on the processor', gpu: 0, ram: 0, act: null },
+];
+const MISSING = [
+  { job: 'Draws pictures', text: 'No drawing model.', fix: { label: 'Get FLUX 3 Klein, 5.9 GB', cmd: 'get_model', id: 'flux3-image-klein' } },
+  { job: 'Reads aloud', text: 'No voice yet.', fix: { label: 'Get the drawing engine', cmd: 'get_draw_engine', id: '' } },
+];
+const push = (page, n) => page.evaluate(n => window.__ch.now.onmessage(n), { engine: { kind: 'Ready' }, missing: [], running: [], ...n });
+const footText = async page => `${await page.locator('.foot .state').innerText()} ${await page.locator('.foot .detail').innerText()}`.trim();
+
+test('the footer says what the machine is doing: loading, unloading, downloading, the voice starting', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  for (const [line, want] of [
+    [LINE('Loading', 'minicpm5 · 42%'), 'Loading minicpm5 · 42%'],
+    [LINE('Unloading', 'qwen3.6'), 'Unloading qwen3.6'],
+    [LINE('Voice starting', ''), 'Voice starting'],
+    [LINE('Downloading', 'drawing engine 310/650 MB · 2 min'), 'Downloading drawing engine 310/650 MB · 2 min'],
+    [LINE('Could not load', 'bad', 'fail'), 'Could not load bad'],
+  ]) {
+    await push(page, { line });
+    await page.waitForFunction(w => `${document.querySelector('.foot .state').textContent} ${document.querySelector('.foot .detail').textContent}`.trim() === w, want);
+  }
+  assert.equal(await page.locator('svg.horse').getAttribute('class'), 'horse rest', 'a failure is not work');
+  await push(page, { line: LINE('Loading', 'minicpm5 · 42%') });
+  await page.waitForSelector('svg.horse.work');
+  await page.screenshot({ path: `${SHOTS}/dropdown-state-loading.png` });
+  // back at rest: Ready, with what is in memory
+  await push(page, { line: { state: 'Ready', detail: 'minicpm5 in memory', level: 'rest', text: 'Ready, minicpm5 in memory' } });
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'minicpm5 in memory');
+  assert.equal(await footText(page), 'Ready minicpm5 in memory');
+  await page.waitForSelector('svg.horse.rest');
+});
+
+test('a model loading while an answer is asked for says Loading, then the words come', async () => {
+  const page = await open({ ...READY, pieces: [] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  await page.fill('#q', 'Hello?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Thinking")');
+  await push(page, { line: LINE('Loading', 'minicpm5 · 7%') });
+  await page.waitForFunction(() => document.querySelector('.foot .detail').textContent === 'minicpm5 · 7%');
+  await page.screenshot({ path: `${SHOTS}/dropdown-state-asking-loading.png` });
+  await push(page, { line: { state: 'Ready', detail: 'minicpm5 in memory', level: 'rest', text: '' } });
+  await page.waitForSelector('.foot .state:text("Thinking")');
+  await page.evaluate(() => window.__calls.find(c => c[0] === 'ask'));
+});
+
+test('the page knows its own listening, speaking and drawing better: those lines do not cover it', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  await page.fill('#q', 'Hi');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Thinking")');
+  await push(page, { line: LINE('Speaking', '') });
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.foot .state').innerText(), 'Thinking');
+});
+
+test('Running now lists each running thing with its state, memory and its Unload or Stop', async () => {
+  const page = await openShelf();
+  await push(page, { line: LINE('Downloading', 'LFM3 1.7B 310/650 MB · 34 s'), running: RUNNING, missing: MISSING });
+  await page.waitForSelector('.running .run[data-kind="model"]');
+  const model = page.locator('.running .run[data-id="minicpm5-15b-a2.5b"]');
+  assert.equal(await model.locator('.name').innerText(), 'minicpm5-15b-a2.5b, answers what you type');
+  assert.equal(await model.locator('.meta').innerText(), 'Ready, 3.0 GB on the graphics card, 300 MB in memory');
+  const dl = page.locator('.running .run[data-kind="download"]');
+  assert.equal(await dl.locator('.live').innerText(), 'Downloading');
+  assert.equal(await dl.locator('.meta').innerText(), '310/650 MB, 10 MB/s, 34 s left');
+  assert.equal(await page.locator('.running .run[data-kind="voice"] .act').count(), 0, 'nothing to press for the voice starting');
+  await page.screenshot({ path: `${SHOTS}/dropdown-running-now.png` });
+  await model.locator('button.act').click();
+  assert.deepEqual((await calls(page, 'unload')).map(c => c[1]), [{ id: 'minicpm5-15b-a2.5b' }]);
+  assert.equal(await model.locator('button.act').innerText(), 'Unloading…');
+  assert.ok(await model.locator('button.act').isDisabled());
+  await dl.locator('button.act').click();
+  assert.equal((await calls(page, 'stop_download')).length, 1);
+});
+
+test('Missing says each job with nothing to do it, and its one fix', async () => {
+  const page = await openShelf();
+  await push(page, { running: [], missing: MISSING });
+  await page.waitForSelector('.missing .gap');
+  assert.deepEqual(await page.locator('.missing .gap .name').allInnerTexts(), ['Draws pictures', 'Reads aloud']);
+  assert.equal(await page.locator('.missing .gap').first().locator('.meta').innerText(), 'No drawing model.');
+  await page.locator('.missing .gap').first().locator('button.act').click();
+  const [[, args]] = await calls(page, 'get_model');
+  assert.equal(args.id, 'flux3-image-klein');
+  await page.locator('.missing .gap').nth(1).locator('button.act').click();
+  assert.equal((await calls(page, 'get_draw_engine')).length, 1);
+  assert.equal(await page.locator('.running .run.quiet').innerText(), 'Nothing is running. Models load when they are asked.');
+  // nothing missing: the heading goes too
+  await push(page, { running: [], missing: [] });
+  await page.waitForFunction(() => document.querySelector('.missing').hidden);
+  assert.ok(await page.locator('h3.tasks-title:text("Missing")').isHidden());
+});
+
+test('Running now changes live as the app says, with no asking', async () => {
+  const page = await openShelf();
+  const loading = { ...RUNNING[0], state: 'Loading', progress: 0.42, text: 'Loading, 42%' };
+  await push(page, { running: [loading] });
+  await page.waitForSelector('.running .run[data-state="Loading"]');
+  const before = (await page.evaluate(() => window.__calls.length));
+  await push(page, { running: [RUNNING[0]] });
+  await page.waitForSelector('.running .run[data-state="Ready"]');
+  await push(page, { running: [{ ...RUNNING[0], state: 'Unloading', text: 'Leaving memory', act: null }] });
+  await page.waitForSelector('.running .run[data-state="Unloading"]');
+  await push(page, { running: [] });
+  await page.waitForSelector('.running .run.quiet');
+  assert.equal(await page.evaluate(() => window.__calls.length), before, 'the page asked the app nothing');
+});
+
+test('names and errors from the computer go on the page as text', async () => {
+  const page = await openShelf();
+  const bad = '<img src=x onerror="window.__pwned=1">';
+  await push(page, { line: LINE('Could not load', bad, 'fail'), running: [{ ...RUNNING[0], id: bad, name: bad, state: 'Failed', text: bad, act: { label: 'Try again', cmd: 'load', id: bad } }], missing: [{ job: 'Reads aloud', text: bad, fix: null }] });
+  await page.waitForSelector('.running .run[data-state="Failed"]');
+  assert.equal(await page.locator('.running img, .missing img, .foot img').count(), 0);
+  assert.equal(await page.locator('.running .run .name').innerText(), bad);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test('nothing is polled at rest: the page asks the app nothing while nothing changes', async () => {
+  const page = await open(READY);
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  await page.waitForTimeout(500);
+  const before = await page.evaluate(() => window.__calls.map(c => c[0]));
+  await page.waitForTimeout(4000);
+  const after = await page.evaluate(() => window.__calls.map(c => c[0]));
+  assert.deepEqual(after.slice(before.length), [], 'no calls at rest');
+  assert.equal(after.filter(c => c === 'status').length, 1, 'the engine state is looked at once, then pushed');
+});
+
+test('a failure the machine reports waits for the page to be at rest: never over the first-run sheet or a new question', async () => {
+  const page = await open({ ...NO_MODELS });
+  await page.waitForSelector('.card[data-view="first"]');
+  await page.waitForFunction(() => window.__ch.now);
+  const fail = { state: 'Could not start', detail: 'No models found', level: 'fail', text: 'Could not start: No models found' };
+  await push(page, { engine: { kind: 'Failed', text: 'No models found in /home/x/models.' }, line: fail });
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.foot .state').innerText(), 'No models yet');
+
+  const asking = await open({ ...READY, pieces: [] });
+  await asking.waitForSelector('.foot .state:text("Ready")');
+  await asking.waitForFunction(() => window.__ch.now);
+  await push(asking, { line: LINE('Could not load', 'bad', 'fail') });
+  await asking.waitForSelector('.foot .state:text("Could not load")');
+  await asking.fill('#q', 'Another question, another model');
+  await asking.press('#q', 'Enter');
+  await asking.waitForTimeout(300);
+  assert.equal(await asking.locator('.foot .state').innerText(), 'Thinking');
+});
+
+test('while an answer is written, the engine changing waits in one retry, not one per change', async () => {
+  const page = await open({ ...READY, pieces: [] });
+  await page.waitForSelector('.foot .state:text("Ready")');
+  await page.waitForFunction(() => window.__ch.now);
+  await page.fill('#q', 'Hello?');
+  await page.press('#q', 'Enter');
+  await page.waitForSelector('.foot .state:text("Thinking")');
+  await page.evaluate(() => {
+    window.__retries = 0;
+    const st = window.setTimeout;
+    window.setTimeout = (f, ms, ...a) => { if (ms === 2000) window.__retries++; return st(f, ms, ...a); };
+  });
+  for (const t of ['a', 'b', 'c', 'd']) await push(page, { engine: { kind: 'Starting', text: t } });
+  assert.equal(await page.evaluate(() => window.__retries), 1);
 });

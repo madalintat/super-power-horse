@@ -27,6 +27,7 @@ fn entry() -> Entry {
         roles: vec![],
         licence: "MIT and BSD 2-Clause: free for any use.".into(),
         recommended: vec![],
+        untested: false,
         files: vec![
             file(
                 "onnx-community/silero-vad",

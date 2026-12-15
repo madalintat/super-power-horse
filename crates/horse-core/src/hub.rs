@@ -262,6 +262,46 @@ pub fn download_from(
     Ok(dir.join(base_name(&pick.files[0].path)))
 }
 
+/// How long a download may send nothing before it is given up (the part is kept).
+#[cfg(not(test))]
+const STALL: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+const STALL: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn fetcher() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(STALL)
+        .user_agent("super-power-horse")
+        .build()
+}
+
+/// The files being fetched right now: two fetches of one file would share its `.part`.
+static FETCHING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FETCHED: std::sync::Condvar = std::sync::Condvar::new();
+
+pub(crate) struct Claim(PathBuf);
+
+/// Waits until nobody else fetches `dest`, then holds it until dropped.
+pub(crate) fn claim(dest: &Path) -> Claim {
+    let mut f = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    while f.iter().any(|p| p == dest) {
+        f = FETCHED.wait(f).unwrap_or_else(|e| e.into_inner());
+    }
+    f.push(dest.to_path_buf());
+    Claim(dest.to_path_buf())
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        FETCHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p != &self.0);
+        FETCHED.notify_all();
+    }
+}
+
 /// Fetches `url` to `dest` through `<dest>.part`, carrying on from a part an
 /// earlier try left behind. The part becomes `dest` only when its SHA-256
 /// matches; a damaged one is removed, a stopped or broken-off one is kept for
@@ -277,6 +317,13 @@ pub(crate) fn fetch(
     on: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    let _one = claim(dest);
+    // fetched whole by the one this waited for (it is renamed into place only once checked)
+    if std::fs::metadata(dest).is_ok_and(|m| m.len() == size) {
+        *done += size;
+        on(*done, total);
+        return Ok(());
+    }
     let mut part = dest.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -298,7 +345,7 @@ pub(crate) fn fetch(
     *done += have;
     on(*done, total);
     if have < size {
-        let mut req = ureq::get(url).set("User-Agent", "super-power-horse");
+        let mut req = fetcher().get(url);
         if have > 0 {
             req = req.set("Range", &format!("bytes={have}-"));
         }
@@ -314,8 +361,8 @@ pub(crate) fn fetch(
             if resp.status() == 206 {
                 // a piece from somewhere else: close it, then ask for the whole file instead
                 drop(resp);
-                resp = ureq::get(url)
-                    .set("User-Agent", "super-power-horse")
+                resp = fetcher()
+                    .get(url)
                     .call()
                     .map_err(|e| format!("The download failed: {e}"))?;
             }
@@ -330,9 +377,13 @@ pub(crate) fn fetch(
             if stop.load(Ordering::SeqCst) {
                 return Err("Stopped.".to_string());
             }
-            let n = body
-                .read(&mut buf)
-                .map_err(|e| format!("The download broke off: {e}"))?;
+            let n = body.read(&mut buf).map_err(|e| match e.kind() {
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!(
+                    "The download stalled: nothing came for {} seconds. Try again, it carries on from where it stopped.",
+                    STALL.as_secs()
+                ),
+                _ => format!("The download broke off: {e}"),
+            })?;
             if n == 0 {
                 break;
             }
@@ -382,6 +433,33 @@ mod tests {
             size: (gb * GIB as f64) as u64,
             sha256: "x".into(),
         }
+    }
+
+    #[test]
+    fn a_second_fetch_of_the_same_file_waits_and_takes_the_first_ones_file() {
+        // Read aloud's first Kokoro and "Get Kokoro" at once: one download, the other waits
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("voice.gguf");
+        let held = claim(&dest);
+        let dest2 = dest.clone();
+        let second = std::thread::spawn(move || {
+            let mut done = 0;
+            fetch(
+                "http://127.0.0.1:9/nothing",
+                4,
+                "x",
+                &dest2,
+                &mut done,
+                4,
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+            .map(|_| done)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::write(&dest, b"good").unwrap();
+        drop(held);
+        assert_eq!(second.join().unwrap(), Ok(4));
     }
 
     #[test]
@@ -625,6 +703,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_download_gives_up_plainly_and_keeps_its_part() {
+        let body = fake::body(3 << 20);
+        // sends 1 MB, then holds the line open and sends nothing more
+        let hub = fake::Hub::stalling(body, 1 << 20);
+        let dir = tempfile::tempdir().unwrap();
+        let p = small_pick("u/Small-GGUF", body);
+        let no = AtomicBool::new(false);
+        let t = std::time::Instant::now();
+        let err = download_from(&hub.base, &p, dir.path(), &mut |_, _| {}, &no).unwrap_err();
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(8),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(err.contains("stalled"), "{err}");
+        let part = dir.path().join("Small-GGUF/small-Q4_K_M.gguf.part");
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 1 << 20);
+        let out = download_from(&hub.base, &p, dir.path(), &mut |_, _| {}, &no).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+    }
+
+    #[test]
     fn stop_keeps_the_part_for_later() {
         let body = fake::body(3 << 20);
         let hub = fake::Hub::start(body, None, true);
@@ -817,15 +917,26 @@ pub(crate) mod fake {
 
     impl Hub {
         pub fn start(body: &'static [u8], cut: Option<usize>, honour: bool) -> Hub {
-            Hub::serve(body, cut, honour, false)
+            Hub::serve(body, cut, honour, false, false)
         }
 
         /// Answers any range with "206" but sends the file from its start.
         pub fn lying(body: &'static [u8]) -> Hub {
-            Hub::serve(body, None, true, true)
+            Hub::serve(body, None, true, true, false)
         }
 
-        fn serve(body: &'static [u8], cut: Option<usize>, honour: bool, lie: bool) -> Hub {
+        /// Sends the first answer's first `after` bytes, then nothing, keeping the line open.
+        pub fn stalling(body: &'static [u8], after: usize) -> Hub {
+            Hub::serve(body, Some(after), true, false, true)
+        }
+
+        fn serve(
+            body: &'static [u8],
+            cut: Option<usize>,
+            honour: bool,
+            lie: bool,
+            stall: bool,
+        ) -> Hub {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", l.local_addr().unwrap());
             let seen = Arc::new(Mutex::new(vec![]));
@@ -873,6 +984,13 @@ pub(crate) mod fake {
                         _ => rest,
                     };
                     let _ = s.write_all(send);
+                    if stall && n == 0 {
+                        let _ = s.flush();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(30));
+                            drop(s);
+                        });
+                    }
                 }
             });
             Hub { base, seen }

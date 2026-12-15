@@ -262,6 +262,11 @@ fn start(bin: &Path, voice: &Voice) -> Result<Server, String> {
 
 type Ask = (PathBuf, Voice, mpsc::Sender<Result<Resident, String>>);
 
+/// The voice server's state, on the board.
+fn say(v: Option<crate::status::Voice>) {
+    crate::status::board().report(|f| f.voice = v);
+}
+
 /// One long-lived thread owns the server (it dies with the thread that starts
 /// it): started on the first ask, swapped for another voice, stopped after
 /// `idle` with nobody holding it.
@@ -287,13 +292,16 @@ fn owner(idle: Duration) -> mpsc::Sender<Ask> {
                     }
                     if !alive {
                         server = None; // the old voice stops before the new one starts
+                        say(Some(crate::status::Voice::Starting));
                         match start(&bin, &voice) {
                             Ok(s) => server = Some(s),
                             Err(e) => {
+                                say(None);
                                 let _ = reply.send(Err(e));
                                 continue;
                             }
                         }
+                        say(Some(crate::status::Voice::Ready));
                     }
                     let s = server.as_ref().expect("started");
                     let _ = reply.send(Ok(Resident {
@@ -308,6 +316,7 @@ fn owner(idle: Duration) -> mpsc::Sender<Ask> {
                         .is_some_and(|s| Arc::strong_count(&s.held) == 1)
                     {
                         server = None;
+                        say(None);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,

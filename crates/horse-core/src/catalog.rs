@@ -40,6 +40,9 @@ pub struct Entry {
     /// Machine classes (`gpu4`...) it is recommended for.
     pub recommended: Vec<String>,
     pub files: Vec<File>,
+    /// Not yet tried with the pinned engines: offered, never recommended.
+    #[serde(default)]
+    pub untested: bool,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +77,11 @@ pub fn save_path(entry: &Entry, file: &File) -> PathBuf {
     } else {
         Path::new(&repo).join(name)
     }
+}
+
+/// The engine runs it: anything but a voice or a drawing model, which run on their own.
+pub fn in_engine(e: &Entry) -> bool {
+    e.roles.iter().any(|r| r != "speak" && r != "draw")
 }
 
 /// Everything recommended for this class.
@@ -250,6 +258,21 @@ pub fn download_from(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_models_the_engine_runs_need_it_restarted() {
+        let by = |id: &str| super::catalog().iter().find(|e| e.id == id).unwrap();
+        assert!(super::in_engine(by("lfm3-1.7b")));
+        assert!(super::in_engine(by("cohere-transcribe-2.0-nano")));
+        assert!(
+            !super::in_engine(by("kokoro-82m")),
+            "a voice is not in the engine"
+        );
+        assert!(
+            !super::in_engine(by("flux3-image-klein")),
+            "nor is a drawing model"
+        );
+    }
+
     use super::*;
     use crate::hub::fake;
     use crate::machine::Card;
@@ -284,7 +307,7 @@ mod tests {
     #[test]
     fn the_shipped_catalog_is_whole() {
         let c = catalog();
-        assert_eq!(c.len(), 6);
+        assert_eq!(c.len(), 7);
         for e in c {
             assert!(!e.does.is_empty() && !e.licence.is_empty(), "{}", e.id);
             for f in &e.files {
@@ -298,6 +321,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_default_decoder_is_not_for_business_and_the_open_one_is_offered_untried() {
+        let c = catalog();
+        let klein = c.iter().find(|e| e.id == "flux3-image-klein").unwrap();
+        assert!(klein.licence.contains("not for business use"));
+        assert!(klein
+            .files
+            .iter()
+            .any(|f| f.path.ends_with("flux2-vae.safetensors")));
+        let open = c
+            .iter()
+            .find(|e| e.id == "flux3-image-klein-open-decoder")
+            .unwrap();
+        let dec = open.files.last().unwrap();
+        assert_eq!(dec.repo, "black-forest-labs/FLUX.2-small-decoder");
+        assert_eq!(dec.path, "full_encoder_small_decoder.safetensors");
+        assert!(open.licence.contains("Apache 2.0"));
+        assert!(!open.licence.contains("not for business"));
+        // the same drawing and text model files, only the decoder differs
+        assert_eq!(open.files[..2], klein.files[..2]);
+        // untried with the pinned drawing engine: never in a starter pack until it is
+        assert!(open.untested && open.recommended.is_empty());
+        assert!(c
+            .iter()
+            .filter(|e| e.untested)
+            .all(|e| e.recommended.is_empty()));
     }
 
     #[test]
@@ -477,6 +528,7 @@ mod tests {
             licence: "x".into(),
             recommended: vec![],
             files: vec![f("two-Q4_K_M.gguf"), f("sub/mmproj-two.gguf")],
+            untested: false,
         }
     }
 

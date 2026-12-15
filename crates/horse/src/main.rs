@@ -3,6 +3,7 @@ mod app;
 mod cmd;
 mod connect;
 mod listening;
+mod now;
 mod panel;
 mod pictures;
 mod sheets;
@@ -196,11 +197,11 @@ fn speak(text: &str, out: Option<&std::path::Path>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<_> = std::env::args_os().collect();
     let result = cmd::parse(&args).and_then(|c| {
         if matches!(
             c,
-            Cmd::Help | Cmd::Machine | Cmd::Models | Cmd::Key | Cmd::Connect(_)
+            Cmd::Help | Cmd::Version | Cmd::Machine | Cmd::Models | Cmd::Key | Cmd::Connect(_)
         ) {
             // print-only commands end quietly when the reader goes (`horse models | head`);
             // serve and the app keep ignoring it, so a client hanging up never kills them
@@ -212,6 +213,7 @@ fn main() -> ExitCode {
             Cmd::Open => app::open(),
             Cmd::Quit => app::quit_running(),
             Cmd::Help => println!("{}", cmd::USAGE),
+            Cmd::Version => println!("horse {}", env!("CARGO_PKG_VERSION")),
             Cmd::Machine => show_machine(),
             Cmd::Models => show_models(&config::load_or_create()?),
             Cmd::Key => println!("{}", config::load_or_create()?.key),
