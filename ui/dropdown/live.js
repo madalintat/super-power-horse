@@ -28,7 +28,7 @@ export function setupLive(canvas, card, reduce) {
       const u = px / w, ends = Math.sin(Math.PI * u) ** 0.7;       // strands meet at the edges
       // louder: tighter ripples; speaking, they leave the middle (smoothly, never a kink there)
       const tight = 1.2 + level * 2.4;
-      const along = outward ? Math.hypot(px - w / 2, 24) * tight - phase * 110 : px * tight + phase * 40;
+      const along = outward ? Math.hypot(px - w / 2, 24) * tight - phase * 110 + i * 40 : px * tight + phase * 40;
       const a = flow(along, i * 37 + phase * 14, seed + i * 0.31);
       const y = mid + k * spread * ends + Math.sin(a) * amp * ends;
       if (px) x.lineTo(px, y); else x.moveTo(px, y);
@@ -48,7 +48,7 @@ export function setupLive(canvas, card, reduce) {
       const k = (i - (STRANDS - 1) / 2) / ((STRANDS - 1) / 2);
       x.globalAlpha = 0.3 + 0.45 * (1 - Math.abs(k));
       if (mode === 'listen') strand(k, i, room * (1 - 0.8 * level), 2 + level * room * 0.9, false);
-      else strand(k, i, room * (0.3 + 0.7 * level), 2 + level * room * 1.1, true);
+      else strand(k, i, room * (0.55 + 0.45 * level), 3 + level * room * 1.6, true);
     }
   }
 
