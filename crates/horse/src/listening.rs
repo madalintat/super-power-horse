@@ -11,8 +11,14 @@ use std::sync::Arc;
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind")]
 pub enum Heard {
+    /// Getting ready; the text says what is happening.
+    Waiting {
+        text: String,
+    },
     /// The microphone is on.
     Recording,
+    /// The person spoke over the answer: its voice and its words were stopped.
+    CutIn,
     /// How loud it is right now, 0 to 1 (while talking).
     Level {
         level: f32,
@@ -161,52 +167,108 @@ pub fn record(
     // its own thread for the whole recording: the recorder is tied to the thread that starts it
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let target = std::env::var("HORSE_MIC").ok();
-        let words = listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref())
-            .and_then(|mic| {
-                let _ = on.send(Heard::Recording);
-                // ended by finish_record, or by itself (after LONGEST, or in talk when you
-                // have gone quiet); a closed channel is a cancel
-                let keep = if talk {
-                    let tick = std::time::Duration::from_millis(100);
-                    horse_core::talk::wait_turn(
-                        &mic,
-                        &mut || match keep_rx.recv_timeout(tick) {
-                            Ok(k) => Some(k),
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-                            Err(_) => Some(false),
-                        },
-                        &mut |level| {
-                            let _ = on.send(Heard::Level { level });
-                        },
-                        horse_core::talk::TURN_LONGEST,
-                    )?
-                } else {
-                    keep_rx
-                        .recv_timeout(LONGEST)
-                        .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout))
-                };
-                // decided: a Cancel from now on stops the writing down instead (finish_record)
-                app.state::<Shared>().recorder.lock().unwrap().take();
-                if !keep {
-                    return Err("Cancelled. The recording was thrown away.".to_string());
-                }
-                let (_scratch, file) = mic.finish()?;
-                listen::listen(
-                    &file,
-                    port,
-                    &key,
-                    "listen",
-                    &mut |done, total| {
-                        let _ = on.send(Heard::Piece { done, total });
+        let ears_dir = horse_core::ears::dir();
+        if talk {
+            fetch_ears(&ears_dir, &on);
+        }
+        let mut ears = talk.then(|| horse_core::ears::shared(&ears_dir));
+        let judge = ears
+            .as_mut()
+            .and_then(|e| e.as_mut())
+            .map(|e| e as &mut dyn horse_core::talk::Judge);
+        let shared = app.state::<Shared>();
+        let named = std::env::var("HORSE_MIC").ok();
+        // the person can cut in over the answer once the models hear speech and the
+        // microphone cannot hear the voice: echo cancelled, or on headphones
+        let cancelled = judge
+            .is_some()
+            .then(|| cancel_echo(&shared, named.as_deref()))
+            .flatten();
+        let cut_in = cancelled.is_some() || (judge.is_some() && horse_core::echo::headphones());
+        let target = cancelled.or(named);
+        let voice_on = || shared.speaking.lock().unwrap().is_some();
+        // ended by finish_record (a closed channel is a cancel)
+        let tick = std::time::Duration::from_millis(30);
+        let mut ended = || match keep_rx.recv_timeout(tick) {
+            Ok(k) => Some(k),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(_) => Some(false),
+        };
+        // a turn that cannot be cut in opens the microphone once the voice is done
+        let mut gave_up = None;
+        while talk && !cut_in && voice_on() && gave_up.is_none() {
+            gave_up = ended();
+        }
+        let words = match gave_up {
+            Some(_) => Err("Cancelled. The recording was thrown away.".to_string()),
+            None => listen::Mic::start(std::path::Path::new("pw-record"), target.as_deref()),
+        }
+        .and_then(|mic| {
+            let _ = on.send(Heard::Recording);
+            // also ended by itself: after LONGEST, or in talk when you have finished
+            let start = if talk {
+                horse_core::talk::wait_turn(
+                    &mic,
+                    &mut ended,
+                    &mut |level| {
+                        let _ = on.send(Heard::Level { level });
                     },
-                    &stop,
-                )
-            });
+                    horse_core::talk::TURN_LONGEST,
+                    judge,
+                    &mut |cut| {
+                        if !cut {
+                            return voice_on();
+                        }
+                        let _ = on.send(Heard::CutIn);
+                        crate::app::stop_answer(&shared);
+                        false
+                    },
+                )?
+            } else {
+                keep_rx
+                    .recv_timeout(LONGEST)
+                    .unwrap_or_else(|e| matches!(e, std::sync::mpsc::RecvTimeoutError::Timeout))
+                    .then_some(0)
+            };
+            // decided: a Cancel from now on stops the writing down instead (finish_record)
+            app.state::<Shared>().recorder.lock().unwrap().take();
+            let Some(start) = start else {
+                return Err("Cancelled. The recording was thrown away.".to_string());
+            };
+            let (_scratch, file) = mic.finish()?;
+            // what was heard while the voice played is not part of the question
+            let file = match start {
+                0 => file,
+                _ => horse_core::talk::trim(&file, start)?,
+            };
+            // the question as sound too, for a model that hears and answers aloud
+            if talk && crate::app::voice_to_voice(&shared.shelf.routes().read().unwrap()).is_some()
+            {
+                *shared.heard.lock().unwrap() = Some(horse_core::talk::Tail::default().read(&file));
+            }
+            listen::listen(
+                &file,
+                port,
+                &key,
+                "listen",
+                &mut |done, total| {
+                    let _ = on.send(Heard::Piece { done, total });
+                },
+                &stop,
+            )
+        });
         if !talk {
             keep_words(&app, "From the microphone", &words, started);
         }
         let s = app.state::<Shared>();
+        // no question: the spoken conversation is over, and so is the echo cancelling,
+        // once the answer being said (if one is) is done
+        if !words.as_ref().is_ok_and(|w| !w.trim().is_empty()) {
+            let said = s.speaking.lock().unwrap().is_some();
+            s.echo.lock().unwrap().settle(false, said);
+            drop(s.realtime.lock().unwrap().take());
+            drop(s.heard.lock().unwrap().take());
+        }
         *s.recorder.lock().unwrap() = None;
         *s.listening.lock().unwrap() = None;
         s.busy.fetch_sub(1, Ordering::SeqCst);
@@ -216,6 +278,47 @@ pub fn record(
         });
     });
     Ok(())
+}
+
+/// The microphone with the app's voice taken out, the canceller loaded the first
+/// time a spoken conversation needs it; None where PipeWire cannot cancel echo.
+fn cancel_echo(s: &Shared, mic: Option<&str>) -> Option<String> {
+    let speaker = std::env::var("HORSE_SPEAKER").ok();
+    let source = horse_core::echo::devices(mic, speaker.as_deref()).and_then(|(m, sp)| {
+        s.echo
+            .lock()
+            .unwrap()
+            .on(&m, &sp, || horse_core::echo::Echo::load(&m, &sp))
+            .map(|e| e.source.clone())
+    });
+    source
+        .map_err(|e| eprintln!("No echo cancelling, so no cutting in unless on headphones: {e}"))
+        .ok()
+}
+
+/// The models that hear when a turn is over, fetched the first time Talk needs
+/// them (11 MB), with the progress in plain words. Tried once a run: offline,
+/// turns end by their quiet instead.
+fn fetch_ears(dir: &std::path::Path, on: &tauri::ipc::Channel<Heard>) {
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    if TRIED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mut shown = u64::MAX;
+    let fetched = horse_core::ears::ensure(dir, &mut |done, total| {
+        if done < total && done >> 20 != shown {
+            shown = done >> 20;
+            let _ = on.send(Heard::Waiting {
+                text: format!(
+                    "Getting ready to hear when you are done, {shown} of {} MB",
+                    total >> 20
+                ),
+            });
+        }
+    });
+    if let Err(e) = fetched {
+        eprintln!("The models that hear the end of a turn could not be fetched: {e}");
+    }
 }
 
 /// Ends the recording: `keep` writes it down, otherwise it is thrown away.

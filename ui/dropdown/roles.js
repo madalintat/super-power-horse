@@ -12,7 +12,7 @@ const NAME = {
   'voice-to-voice': 'Hears and answers aloud',
 };
 const NOTE = {
-  'voice-to-voice': 'Other apps use it through the address. Talk does not use it yet.',
+  'voice-to-voice': 'When one is chosen, Talk sends what you say to it as sound, and it answers aloud. Other apps use it through the address too.',
 };
 const KOKORO_LANG = { a: 'American', b: 'British', e: 'Spanish', f: 'French', h: 'Hindi', i: 'Italian', j: 'Japanese', p: 'Brazilian', z: 'Chinese' };
 const LANG = { en: 'English', fr: 'French', de: 'German', es: 'Spanish', it: 'Italian', pt: 'Portuguese', hi: 'Hindi', te: 'Telugu', ko: 'Korean', zh: 'Chinese', ja: 'Japanese' };

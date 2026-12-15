@@ -79,7 +79,7 @@ fn say_with(
         let _ = tx.send(piece);
     }
     drop(tx);
-    voice(app, on, stop, rx, with, kept);
+    voice(app, on, stop, rx, with, kept, false);
     Ok(())
 }
 
@@ -115,7 +115,7 @@ impl Speaker {
             old.store(true, Ordering::SeqCst);
         }
         let (tx, rx) = mpsc::channel();
-        voice(app, on, stop, rx, None, None);
+        voice(app, on, stop, rx, None, None, true);
         Speaker {
             spoken: talk::Spoken::default(),
             tx: Some(tx),
@@ -144,7 +144,8 @@ impl Speaker {
 }
 
 /// Says the sentences from `pieces` on a thread of its own, with the chosen voice
-/// unless `with` names one; `kept` makes a Speak sheet when all was said.
+/// unless `with` names one; `kept` makes a Speak sheet when all was said. Only
+/// the `answer` of a spoken conversation goes through its echo canceller.
 fn voice(
     app: tauri::AppHandle,
     on: tauri::ipc::Channel<Said>,
@@ -152,6 +153,7 @@ fn voice(
     pieces: mpsc::Receiver<String>,
     with: Option<speak::Voice>,
     kept: Option<String>,
+    answer: bool,
 ) {
     use tauri::Manager;
     app.state::<Shared>().busy.fetch_add(1, Ordering::SeqCst);
@@ -196,12 +198,24 @@ fn voice(
             let _ = on.send(Said::Speaking);
             let tts = server.with_file_name("llama-tts");
             let at = resident.as_ref().map(|r| (r.port, r.key.clone()));
+            // through the echo canceller while a spoken conversation lasts, so a cut-in is the person's
+            let target = answer
+                .then(|| {
+                    app.state::<Shared>()
+                        .echo
+                        .lock()
+                        .unwrap()
+                        .get()
+                        .map(|e| e.sink.clone())
+                })
+                .flatten();
             speak::speak_from(
                 &tts,
                 &voice,
                 at,
                 pieces,
                 &speak::player(),
+                target.as_deref(),
                 &stop,
                 &mut |level| {
                     let _ = on.send(Said::Level { level });
@@ -213,19 +227,121 @@ fn voice(
             crate::sheets::keep(&sheet, &[]);
         }
         let s = app.state::<Shared>();
-        {
-            // a newer voice may have taken the place already; it keeps it
-            let mut slot = s.speaking.lock().unwrap();
-            if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &stop)) {
-                *slot = None;
-            }
-        }
+        voice_ended(&s, &stop);
         s.busy.fetch_sub(1, Ordering::SeqCst);
         let _ = on.send(match said {
             Ok(()) => Said::Done,
             Err(text) => Said::Failed { text },
         });
     });
+}
+
+/// A spoken question answered by the model that hears and answers aloud: its
+/// words go to `piece` as they come, its sound to the speakers, with what the
+/// voice does on `on`. Stopping it cancels the answer.
+pub fn realtime(
+    app: tauri::AppHandle,
+    on: tauri::ipc::Channel<Said>,
+    question: Vec<i16>,
+    model: String,
+    mut piece: impl FnMut(horse_core::ask::Piece) + Send + 'static,
+) -> horse_core::ask::Asking {
+    use horse_core::ask::Piece;
+    use horse_core::realtime::{Realtime, Said as Part};
+    use tauri::Manager;
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Some(old) = app
+        .state::<Shared>()
+        .speaking
+        .lock()
+        .unwrap()
+        .replace(stop.clone())
+    {
+        old.store(true, Ordering::SeqCst);
+    }
+    app.state::<Shared>().busy.fetch_add(1, Ordering::SeqCst);
+    let (sounds, sounds_rx) = mpsc::sync_channel::<speak::Sound>(1);
+    let (a2, flag) = (app.clone(), stop.clone());
+    std::thread::spawn(move || {
+        let s = a2.state::<Shared>();
+        let kept = s.realtime.lock().unwrap().take();
+        let answered = kept
+            .map_or_else(
+                || {
+                    let (port, key) = s.shelf.engine();
+                    Realtime::open(port, &key, &model, &flag)
+                },
+                Ok,
+            )
+            .and_then(|mut rt| {
+                let rate = rt.rate;
+                let mut sound: Option<mpsc::Sender<Result<Vec<u8>, String>>> = None;
+                rt.answer(
+                    &question,
+                    &mut |part| match part {
+                        Part::Words(w) => piece(Piece::Words(w)),
+                        Part::Sound(b) => {
+                            // one sound for the whole answer, played as it comes
+                            let tx = sound.get_or_insert_with(|| {
+                                let (tx, rx) = mpsc::channel();
+                                let _ = tx.send(Ok(speak::wav_head(rate, u32::MAX)));
+                                let _ = sounds.send(rx);
+                                tx
+                            });
+                            let _ = tx.send(Ok(b));
+                        }
+                    },
+                    &flag,
+                )?;
+                Ok(rt)
+            });
+        drop(sounds);
+        match answered {
+            Ok(rt) => {
+                // the conversation goes on in the model's own context
+                *s.realtime.lock().unwrap() = Some(rt);
+                piece(Piece::Done)
+            }
+            Err(e) => piece(Piece::Failed(e)),
+        }
+    });
+    let playing = stop.clone();
+    std::thread::spawn(move || {
+        let stop = playing;
+        let _ = on.send(Said::Speaking);
+        let s = app.state::<Shared>();
+        let target = s.echo.lock().unwrap().get().map(|e| e.sink.clone());
+        let said = speak::play(
+            sounds_rx,
+            &speak::player(),
+            target.as_deref(),
+            &stop,
+            &mut |level| {
+                let _ = on.send(Said::Level { level });
+            },
+        );
+        voice_ended(&s, &stop);
+        s.busy.fetch_sub(1, Ordering::SeqCst);
+        let _ = on.send(match said {
+            Ok(()) => Said::Done,
+            Err(text) => Said::Failed { text },
+        });
+    });
+    horse_core::ask::Asking::new(stop)
+}
+
+/// A voice ended. A newer one may have taken its place already; it keeps it. With
+/// no talk turn listening and no answer being said, the spoken conversation is over.
+fn voice_ended(s: &Shared, stop: &Arc<AtomicBool>) {
+    let said = {
+        let mut slot = s.speaking.lock().unwrap();
+        if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, stop)) {
+            *slot = None;
+        }
+        slot.is_some()
+    };
+    let listening = s.listening.lock().unwrap().is_some();
+    s.echo.lock().unwrap().settle(listening, said);
 }
 
 #[tauri::command]

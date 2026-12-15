@@ -23,6 +23,10 @@ pub fn render_preset(models: &[LocalModel]) -> String {
         for (k, v) in &m.extra {
             let _ = writeln!(s, "{k} = {v}");
         }
+        // LFM3-Omni is not made to think first: a spoken answer must start at once
+        if m.id.to_lowercase().contains("omni") && !m.extra.iter().any(|(k, _)| k == "reasoning") {
+            let _ = writeln!(s, "reasoning = off");
+        }
         // speech is written down on the processor (0.3 s for a spoken question), so
         // it stays loaded beside the talk model instead of swapping it off the card each turn
         if crate::models::is_transcriber(m) {
@@ -226,6 +230,23 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(talkers(&back), talkers(&m));
+    }
+
+    #[test]
+    fn a_model_that_answers_aloud_does_not_think_first() {
+        let m = models::parse_preset(
+            "[LFM3-Omni-2B-Q4_K_M]\nmodel = /m/LFM3-Omni-2B-Q4_K_M.gguf\nmmproj = /m/mmproj-LFM3-Omni-2B-Q8_0.gguf\n\n[talk]\nmodel = /m/talk.gguf\n",
+        );
+        let p = render_preset(&m);
+        let omni = p.split("[talk]").next().unwrap();
+        assert!(omni.contains("reasoning = off"), "{p}");
+        assert!(!p.split("[talk]").nth(1).unwrap().contains("reasoning"));
+        assert_eq!(
+            render_preset(&models::parse_preset(&p))
+                .matches("reasoning")
+                .count(),
+            1
+        );
     }
 
     #[test]

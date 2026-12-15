@@ -212,6 +212,9 @@ pub fn draw(
         }
         *d = Some(stop.clone());
     }
+    // a picture said aloud ends the spoken conversation: it never listens over a drawing
+    let listening = shared.listening.lock().unwrap().is_some();
+    shared.echo.lock().unwrap().settle(listening, false);
     shared.busy.fetch_add(1, Ordering::SeqCst);
     let a2 = app.clone();
     let (described, started) = (prompt.clone(), std::time::Instant::now());

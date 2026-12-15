@@ -260,6 +260,8 @@ impl Mic {
         let file = scratch.path().join("microphone.wav");
         let mut cmd = Command::new(program);
         cmd.args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
+        // pw-record holds 100 ms by default: a cut-in would be heard that much later
+        cmd.args(["--latency", "20ms"]);
         if let Some(t) = target {
             // a named microphone or nothing: never quietly the default one instead
             cmd.args(["--target", t, "-P", "{ node.dont-fallback = true }"]);

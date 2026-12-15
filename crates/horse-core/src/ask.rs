@@ -64,6 +64,14 @@ pub struct Asking {
 }
 
 impl Asking {
+    /// An answer made elsewhere, stopped by `stop`; it gives its own `Done`.
+    pub fn new(stop: Arc<AtomicBool>) -> Asking {
+        Asking {
+            stop,
+            end: Box::new(|| {}),
+        }
+    }
+
     /// The answer ends with `Done` now; the connection is dropped at the next
     /// piece, which makes the engine stop writing.
     pub fn stop(&self) {

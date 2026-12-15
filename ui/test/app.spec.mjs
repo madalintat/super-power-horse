@@ -226,7 +226,7 @@ test('This computer has the same roles: change one, hear a voice', async () => {
   assert.deepEqual(await page.locator('#roles-app .task .top .name').allInnerTexts(),
     ['Answers what you type', 'Writes down speech', 'Reads aloud', 'Hears and answers aloud']);
   assert.equal(await page.locator('.task[data-role="voice"] .now').innerText(), 'pocket-tts, Alba');
-  assert.match(await page.locator('.task[data-role="voice-to-voice"]').innerText(), /Other apps use it through the address. Talk does not use it yet./);
+  assert.match(await page.locator('.task[data-role="voice-to-voice"]').innerText(), /When one is chosen, Talk sends what you say to it as sound, and it answers aloud./);
   await page.locator('.task[data-role="talk"] button:text("Change")').click();
   await page.evaluate(r => { r.roles[0].current = 'LFM3-1.7B-Q8_0'; window.__roles = r; }, structuredClone(ROLES));
   await page.locator('.task[data-role="talk"] .option[data-id="LFM3-1.7B-Q8_0"]').click();

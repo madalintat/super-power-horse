@@ -11,6 +11,8 @@ pub enum Heard {
     Over,
     /// Nothing said for the first eight seconds.
     Nothing,
+    /// The person started speaking over the app's voice.
+    CutIn,
 }
 
 /// 20 ms of sound at 16 kHz.
@@ -22,20 +24,85 @@ const SPOKE: usize = 10;
 /// Frames with nothing said before giving up: 8 s, which also ends a hands-free conversation.
 const NOTHING: usize = 400;
 
+/// What tells speech from other sound, and a finished question from a pause:
+/// Silero VAD and Smart Turn in `ears`, a stand-in in tests.
+pub trait Judge {
+    /// A new turn: whatever the models remember of the last one is forgotten.
+    fn reset(&mut self);
+    /// How sure it is that a chunk of 512 samples (32 ms) is speech, 0 to 1.
+    fn speech(&mut self, chunk: &[f32]) -> f32;
+    /// How sure it is that the speaker has finished, from at most the last 8 s.
+    fn finished(&mut self, audio: &[f32]) -> f32;
+    /// The models could not run: what they said since means nothing.
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
+/// Samples per chunk the speech model reads: 32 ms.
+pub const CHUNK: usize = 512;
+/// Not speech for this long (416 ms) after speech: ask whether the question is over.
+/// Shorter, and a second sentence after a finished one is lost at the breath between them.
+const PAUSE: usize = 13;
+/// The same after cutting in over the voice (800 ms).
+const PAUSE_AFTER_CUT: usize = 25;
+/// A pause judged unfinished still ends the turn after 3 s.
+const PAUSE_LONGEST: usize = 94;
+/// Speech for this long (128 ms) counts as having said something.
+const VOICED: usize = 4;
+/// The most audio the turn model reads.
+const LAST: usize = 8 * 16000;
+/// Speech over the app's voice for this long (96 ms) is the person cutting in.
+/// At 64 ms, what the echo canceller leaves of the voice set it off by itself.
+const CUT_IN: usize = 3;
+/// How loud, of full scale, speech over the voice must be to count: the leaks seen
+/// reached 0.18, a person cutting in 0.3 to 1.
+// shortcut: fixed, so a soft speaker or a quiet microphone must speak up or press the
+// microphone; measure what the canceller leaves of the voice if that bites
+const CUT_IN_LOUD: f32 = 0.25;
+/// The question cut in over the voice is kept from this long (0.5 s) before the cut.
+const BEFORE_CUT: usize = 8000;
+
 /// The end-of-turn detector, fed 16 kHz mono samples as they are recorded.
-/// shortcut: loudness against the room's quietest moment; a voice-activity model
-/// (Silero, Smart Turn) would also tell speech from a radio, swap it in here if that matters.
-pub struct Turn {
+/// With a [`Judge`] it ends when the models say the question is finished;
+/// without one, by loudness: 1.2 s quieter than speech after it.
+pub struct Turn<'a> {
     part: Vec<i16>,
     floor: f32,
     loud: usize,
     quiet: usize,
     frames: usize,
     level: f32,
+    judge: Option<&'a mut dyn Judge>,
+    /// The recent audio, for the turn model, and the chunk being filled.
+    audio: Vec<f32>,
+    chunk: usize,
+    chunks: usize,
+    voiced: usize,
+    pause: usize,
+    in_speech: bool,
+    asked: bool,
+    /// The app's own voice is playing, and how long the person has spoken over it.
+    voice: bool,
+    over: usize,
+    /// Cut in: the voice is being stopped, and counts as over.
+    cut: bool,
+    /// Samples heard, and the one the person's turn starts at.
+    heard: usize,
+    start: usize,
 }
 
-impl Turn {
-    pub fn new() -> Turn {
+impl<'a> Turn<'a> {
+    pub fn new() -> Turn<'a> {
+        Turn::build(None)
+    }
+
+    pub fn with(judge: &'a mut dyn Judge) -> Turn<'a> {
+        judge.reset();
+        Turn::build(Some(judge))
+    }
+
+    fn build(judge: Option<&'a mut dyn Judge>) -> Turn<'a> {
         Turn {
             part: Vec::with_capacity(FRAME),
             floor: f32::INFINITY,
@@ -43,50 +110,165 @@ impl Turn {
             quiet: 0,
             frames: 0,
             level: 0.0,
+            judge,
+            audio: Vec::new(),
+            chunk: 0,
+            chunks: 0,
+            voiced: 0,
+            pause: 0,
+            in_speech: false,
+            asked: false,
+            voice: false,
+            over: 0,
+            cut: false,
+            heard: 0,
+            start: 0,
         }
     }
 
     pub fn hear(&mut self, samples: &[i16]) -> Heard {
+        if self.judge.is_some() {
+            return self.judged(samples);
+        }
         for &s in samples {
-            self.part.push(s);
-            if self.part.len() < FRAME {
-                continue;
-            }
-            let sum: f32 = self
-                .part
-                .iter()
-                .map(|&x| (x as f32 / 32768.0).powi(2))
-                .sum();
-            let rms = (sum / FRAME as f32).sqrt();
-            self.part.clear();
-            self.frames += 1;
-            self.floor = self.floor.min(rms);
-            // above the room's own noise; a voice at a laptop is well over -30 dBFS
-            let loud = rms > (self.floor * 4.0).clamp(0.01, 0.03);
-            self.level = ((20.0 * rms.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
-            if loud {
-                self.loud += 1;
-                self.quiet = 0;
-            } else {
-                self.quiet += 1;
-            }
-            if self.loud >= SPOKE && self.quiet >= QUIET_END {
-                return Heard::Over;
-            }
-            if self.loud < SPOKE && self.frames >= NOTHING {
-                return Heard::Nothing;
+            if let Some(rms) = self.frame(s) {
+                // above the room's own noise; a voice at a laptop is well over -30 dBFS
+                let loud = rms > (self.floor * 4.0).clamp(0.01, 0.03);
+                if loud {
+                    self.loud += 1;
+                    self.quiet = 0;
+                } else {
+                    self.quiet += 1;
+                }
+                if self.loud >= SPOKE && self.quiet >= QUIET_END {
+                    return Heard::Over;
+                }
+                if self.loud < SPOKE && self.frames >= NOTHING {
+                    return Heard::Nothing;
+                }
             }
         }
         Heard::Listening
+    }
+
+    /// One more sample for the meter; a frame's loudness once one is complete.
+    fn frame(&mut self, s: i16) -> Option<f32> {
+        self.part.push(s);
+        if self.part.len() < FRAME {
+            return None;
+        }
+        let sum: f32 = self
+            .part
+            .iter()
+            .map(|&x| (x as f32 / 32768.0).powi(2))
+            .sum();
+        let rms = (sum / FRAME as f32).sqrt();
+        self.part.clear();
+        self.frames += 1;
+        self.floor = self.floor.min(rms);
+        self.level = ((20.0 * rms.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        Some(rms)
+    }
+
+    fn judged(&mut self, samples: &[i16]) -> Heard {
+        let mut heard = Heard::Listening;
+        for (i, &s) in samples.iter().enumerate() {
+            self.frame(s);
+            self.audio.push(s as f32 / 32768.0);
+            self.heard += 1;
+            self.chunk += 1;
+            if self.chunk < CHUNK {
+                continue;
+            }
+            self.chunk = 0;
+            self.chunks += 1;
+            let judge = self.judge.as_mut().expect("judged");
+            let p = judge.speech(&self.audio[self.audio.len() - CHUNK..]);
+            if judge.failed() {
+                // back to the quiet rule for the rest of the turn
+                self.judge = None;
+                return match self.hear(&samples[i + 1..]) {
+                    Heard::Listening => heard,
+                    h => h,
+                };
+            }
+            if self.voice {
+                // while the app speaks only the person cutting in counts, not a pause or the quiet,
+                // and only loud: the start of an answer can leak through the echo canceller as speech
+                let chunk = &self.audio[self.audio.len() - CHUNK..];
+                let loud = chunk.iter().any(|x| x.abs() >= CUT_IN_LOUD);
+                self.over = if p >= 0.5 && loud { self.over + 1 } else { 0 };
+                if self.over < CUT_IN {
+                    // nothing before what a cut-in keeps is ever read
+                    let keep = CUT_IN * CHUNK + BEFORE_CUT;
+                    if self.audio.len() > keep {
+                        self.audio.drain(..self.audio.len() - keep);
+                    }
+                    continue;
+                }
+                (self.voice, self.cut) = (false, true);
+                self.start = self.heard.saturating_sub(CUT_IN * CHUNK + BEFORE_CUT);
+                self.audio
+                    .drain(..self.audio.len().saturating_sub(CUT_IN * CHUNK + BEFORE_CUT));
+                (self.chunks, self.voiced, self.in_speech) = (0, self.over, true);
+                // the rest of what was read is already the person's turn
+                heard = Heard::CutIn;
+                continue;
+            }
+            // a little less sure is enough to stay in speech than to start it, as Silero advises
+            self.in_speech = p >= 0.5 || (self.in_speech && p >= 0.35);
+            if self.in_speech {
+                self.voiced += 1;
+                self.pause = 0;
+                self.asked = false;
+            } else if self.voiced >= VOICED {
+                self.pause += 1;
+            }
+            // cutting in often starts with "sorry," or "wait," and a breath: that is not the question
+            let pause = if self.cut { PAUSE_AFTER_CUT } else { PAUSE };
+            if self.voiced >= VOICED && self.pause >= pause && !self.asked {
+                self.asked = true;
+                let from = self.audio.len().saturating_sub(LAST);
+                let f = judge.finished(&self.audio[from..]);
+                if f >= 0.5 {
+                    return Heard::Over;
+                }
+            }
+            if self.pause >= PAUSE_LONGEST {
+                return Heard::Over;
+            }
+            if self.voiced < VOICED && self.chunks * CHUNK >= NOTHING * FRAME {
+                return Heard::Nothing;
+            }
+            // only the last 8 s are ever read
+            if self.audio.len() > 2 * LAST {
+                self.audio.drain(..self.audio.len() - LAST);
+            }
+        }
+        heard
     }
 
     /// How loud the latest sound was, 0 to 1, for the meter.
     pub fn level(&self) -> f32 {
         self.level
     }
+
+    /// Whether the app's own voice is playing. When it ends, the person's turn starts.
+    pub fn voice(&mut self, on: bool) {
+        if self.voice && !on {
+            self.start = self.heard;
+            (self.chunks, self.voiced, self.pause, self.in_speech) = (0, 0, 0, false);
+        }
+        self.voice = on && !self.cut;
+    }
+
+    /// The sample the person's turn starts at.
+    pub fn start(&self) -> usize {
+        self.start
+    }
 }
 
-impl Default for Turn {
+impl Default for Turn<'_> {
     fn default() -> Self {
         Turn::new()
     }
@@ -137,32 +319,72 @@ impl Tail {
 /// television, music) would otherwise keep the microphone on for good.
 pub const TURN_LONGEST: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Listens on `mic` until the turn is over: true when it was spoken and then
-/// quiet, or what `ended` says (it waits a moment for the person to end it:
-/// true keeps the recording, false throws it away).
+/// Listens on `mic` until the turn is over, and says where in the recording
+/// the person's turn starts: once it was spoken and then finished (judged by
+/// `judge`, or by its quiet without one), or as `ended` says (it waits a moment
+/// for the person to end it: true keeps the recording, false throws it away,
+/// None). `voice(false)` says whether the app's own voice is playing; while it
+/// is, only a cut-in counts, and `voice(true)` stops it.
 pub fn wait_turn(
     mic: &crate::listen::Mic,
     ended: &mut dyn FnMut() -> Option<bool>,
     level: &mut dyn FnMut(f32),
     longest: std::time::Duration,
-) -> Result<bool, String> {
-    let (mut turn, mut tail) = (Turn::new(), Tail::default());
-    let began = std::time::Instant::now();
+    judge: Option<&mut dyn Judge>,
+    voice: &mut dyn FnMut(bool) -> bool,
+) -> Result<Option<usize>, String> {
+    let mut turn = match judge {
+        Some(j) => Turn::with(j),
+        None => Turn::new(),
+    };
+    let mut tail = Tail::default();
+    let mut began = std::time::Instant::now();
+    // the person's own turn is timed from when the voice ended; this from when the microphone opened
+    let opened = std::time::Instant::now();
     loop {
         if let Some(keep) = ended() {
-            return Ok(keep);
+            return Ok(keep.then(|| turn.start()));
+        }
+        let on = voice(false);
+        if on {
+            began = std::time::Instant::now();
+            if opened.elapsed() > longest {
+                return Err("Nothing was heard.".into());
+            }
         }
         if began.elapsed() > longest {
-            return Ok(true);
+            return Ok(Some(turn.start()));
         }
+        turn.voice(on);
         let heard = turn.hear(&tail.read(mic.file()));
-        level(turn.level());
+        if !on {
+            level(turn.level());
+        }
         match heard {
             Heard::Listening => {}
-            Heard::Over => return Ok(true),
+            Heard::CutIn => {
+                voice(true);
+            }
+            Heard::Over => return Ok(Some(turn.start())),
             Heard::Nothing => return Err("Nothing was heard.".into()),
         }
     }
+}
+
+/// A copy of the 16 kHz mono recording `wav` from sample `start` on, beside it.
+pub fn trim(wav: &Path, start: usize) -> Result<std::path::PathBuf, String> {
+    let samples = Tail::default().read(wav);
+    let out = wav.with_extension("turn.wav");
+    std::fs::write(&out, wav_bytes(samples.get(start..).unwrap_or(&[])))
+        .map_err(|e| format!("Could not keep the recording: {e}"))?;
+    Ok(out)
+}
+
+/// 16 kHz mono 16-bit samples as a WAV file.
+fn wav_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut w = crate::speak::wav_head(16000, samples.len() as u32 * 2);
+    w.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    w
 }
 
 /// An answer as it streams in, cut into sentences fit to be said.
@@ -345,6 +567,251 @@ mod tests {
         assert!((3.1..=3.4).contains(&at), "ended at {at} s");
     }
 
+    /// A stand-in for the models: speech is anything louder than 0.1, and a
+    /// pause is finished when `finished` says so.
+    struct Fake {
+        finished: f32,
+        asked: usize,
+    }
+
+    /// Models that cannot run: they say nothing is speech.
+    struct Broken;
+
+    impl Judge for Broken {
+        fn reset(&mut self) {}
+        fn speech(&mut self, _: &[f32]) -> f32 {
+            0.0
+        }
+        fn finished(&mut self, _: &[f32]) -> f32 {
+            0.0
+        }
+        fn failed(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn models_that_cannot_run_leave_the_turn_to_the_quiet_rule() {
+        let s = [tone(0.5, 0.0005), tone(1.5, 0.2), tone(3.0, 0.0005)].concat();
+        let mut broken = Broken;
+        let mut t = Turn::with(&mut broken);
+        let first = s
+            .chunks(RATE / 10)
+            .enumerate()
+            .find_map(|(i, c)| match t.hear(c) {
+                Heard::Listening => None,
+                h => Some((h, (i + 1) as f32 / 10.0)),
+            });
+        let (h, at) = first.unwrap();
+        assert_eq!(h, Heard::Over, "not \"Nothing was heard\"");
+        assert!(
+            (3.0..=3.5).contains(&at),
+            "1.2 s of quiet after the speech, at {at} s"
+        );
+    }
+
+    #[test]
+    fn under_the_voice_only_what_a_cut_in_keeps_is_held() {
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let mut t = Turn::with(&mut j);
+        t.voice(true);
+        for c in tone(30.0, 0.0005).chunks(1600) {
+            assert_eq!(t.hear(c), Heard::Listening);
+        }
+        assert!(
+            t.audio.len() <= BEFORE_CUT + (CUT_IN + 1) * CHUNK,
+            "{} samples held",
+            t.audio.len()
+        );
+    }
+
+    impl Judge for Fake {
+        fn reset(&mut self) {}
+        fn speech(&mut self, chunk: &[f32]) -> f32 {
+            let peak = chunk.iter().fold(0f32, |m, x| m.max(x.abs()));
+            if peak > 0.1 {
+                0.9
+            } else {
+                0.05
+            }
+        }
+        fn finished(&mut self, audio: &[f32]) -> f32 {
+            assert!(audio.len() <= 8 * RATE, "at most the last 8 s");
+            self.asked += 1;
+            self.finished
+        }
+    }
+
+    fn run_with(s: &[i16], judge: &mut Fake) -> Option<(Heard, f32)> {
+        let mut t = Turn::with(judge);
+        for (i, c) in s.chunks(RATE / 10).enumerate() {
+            match t.hear(c) {
+                Heard::Listening => {}
+                h => return Some((h, (i + 1) as f32 / 10.0)),
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_finished_question_ends_the_turn_under_half_a_second_after_the_speech() {
+        let s = [tone(0.5, 0.0005), tone(1.5, 0.2), tone(3.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let (h, at) = run_with(&s, &mut j).unwrap();
+        assert_eq!(h, Heard::Over);
+        assert!((2.4..=2.6).contains(&at), "ended at {at} s");
+        assert_eq!(j.asked, 1);
+    }
+
+    #[test]
+    fn a_pause_mid_thought_waits_and_the_rest_is_heard() {
+        // "what is the capital of ... France": 1.5 s of quiet in the middle
+        let s = [
+            tone(1.0, 0.2),
+            tone(1.5, 0.0005),
+            tone(0.8, 0.2),
+            tone(4.0, 0.0005),
+        ]
+        .concat();
+        let mut j = Fake {
+            finished: 0.1,
+            asked: 0,
+        };
+        let (h, at) = run_with(&s, &mut j).unwrap();
+        assert_eq!(h, Heard::Over);
+        // never at the first pause; the second, also judged unfinished, ends after 3 s of quiet
+        assert!((6.2..=6.4).contains(&at), "ended at {at} s");
+        assert_eq!(j.asked, 2, "asked once per pause");
+    }
+
+    #[test]
+    fn noise_that_is_not_speech_never_counts() {
+        // a fan or a television hum: loud to a meter, not speech to the model
+        let s = tone(12.0, 0.05);
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let (h, at) = run_with(&s, &mut j).unwrap();
+        assert_eq!(h, Heard::Nothing);
+        assert!((7.9..=8.2).contains(&at), "gave up at {at} s");
+        assert_eq!(j.asked, 0);
+    }
+
+    /// Feeds `s` in 32 ms pieces with the app's voice on until `voice_off` s;
+    /// what it heard, and when.
+    fn run_over_voice(s: &[i16], voice_off: f32, judge: &mut Fake) -> Vec<(Heard, f32)> {
+        let mut t = Turn::with(judge);
+        let mut seen = vec![];
+        for (i, c) in s.chunks(CHUNK).enumerate() {
+            let at = (i + 1) as f32 * CHUNK as f32 / RATE as f32;
+            t.voice(at <= voice_off);
+            match t.hear(c) {
+                Heard::Listening => {}
+                h => {
+                    seen.push((h, at));
+                    if h != Heard::CutIn {
+                        break;
+                    }
+                }
+            }
+        }
+        seen.push((Heard::Listening, t.start() as f32 / RATE as f32));
+        seen
+    }
+
+    #[test]
+    fn speaking_over_the_voice_cuts_in_within_a_tenth_of_a_second() {
+        // the voice plays (its echo taken out, so quiet here); at 2 s the person speaks
+        let s = [tone(2.0, 0.0005), tone(1.5, 0.5), tone(1.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let seen = run_over_voice(&s, 10.0, &mut j);
+        let (h, at) = seen[0];
+        assert_eq!(h, Heard::CutIn);
+        assert!((2.0..=2.15).contains(&at), "cut in at {at} s");
+        // then it is a turn like any other, and the question starts a moment before the cut
+        assert_eq!(seen[1].0, Heard::Over);
+        let start = seen.last().unwrap().1;
+        assert!((1.4..2.0).contains(&start), "starts at {start} s");
+    }
+
+    #[test]
+    fn a_word_then_a_breath_after_cutting_in_is_not_the_whole_turn() {
+        // "Sorry," over the voice, half a second's breath, then the question
+        let s = [
+            tone(2.0, 0.0005),
+            tone(0.5, 0.5),
+            tone(0.5, 0.0005),
+            tone(1.5, 0.5),
+            tone(2.0, 0.0005),
+        ]
+        .concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let seen = run_over_voice(&s, 10.0, &mut j);
+        assert_eq!(seen[0].0, Heard::CutIn);
+        assert_eq!(seen[1].0, Heard::Over);
+        assert!(
+            (4.9..=5.4).contains(&seen[1].1),
+            "over at {} s, not at the breath",
+            seen[1].1
+        );
+    }
+
+    #[test]
+    fn what_the_echo_canceller_leaves_of_the_voice_never_cuts_in() {
+        // the start of an answer leaks through, softer than a person, though it is speech
+        let s = [tone(1.0, 0.0005), tone(2.0, 0.15), tone(1.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let seen = run_over_voice(&s, 10.0, &mut j);
+        assert!(seen.iter().all(|(h, _)| *h != Heard::CutIn), "{seen:?}");
+    }
+
+    #[test]
+    fn quiet_while_the_voice_plays_is_not_counted_as_nothing_said() {
+        // 10 s of the voice, then the person answers 2 s after it ended
+        let s = [tone(12.0, 0.0005), tone(1.0, 0.2), tone(1.0, 0.0005)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        let seen = run_over_voice(&s, 10.0, &mut j);
+        assert_eq!(seen[0].0, Heard::Over, "{seen:?}");
+        let start = seen.last().unwrap().1;
+        assert!(
+            (9.9..10.1).contains(&start),
+            "starts when the voice ended: {start}"
+        );
+        // and nothing said for 8 s after the voice gives up
+        let seen = run_over_voice(&tone(20.0, 0.0005), 10.0, &mut j);
+        assert_eq!(seen[0].0, Heard::Nothing);
+        assert!((17.9..18.2).contains(&seen[0].1), "{seen:?}");
+    }
+
+    #[test]
+    fn a_click_of_speech_is_not_a_question() {
+        let s = [tone(1.0, 0.0), tone(0.05, 0.5), tone(3.0, 0.0)].concat();
+        let mut j = Fake {
+            finished: 0.9,
+            asked: 0,
+        };
+        assert_eq!(run_with(&s, &mut j), None);
+    }
+
     #[test]
     fn the_level_follows_the_sound() {
         let mut t = Turn::new();
@@ -368,6 +835,16 @@ mod tests {
         std::fs::write(&p, &all).unwrap();
         assert_eq!(tail.read(&p), [2, 3, -4, 5]);
         assert!(tail.read(&p).is_empty());
+    }
+
+    #[test]
+    fn a_turn_cut_in_over_the_voice_is_kept_from_where_it_starts() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("microphone.wav");
+        std::fs::write(&p, wav(&[9, 9, 9, 1, 2, 3])).unwrap();
+        let out = trim(&p, 3).unwrap();
+        assert_eq!(Tail::default().read(&out), [1, 2, 3]);
+        assert_eq!(&std::fs::read(&out).unwrap()[40..44], &6u32.to_le_bytes());
     }
 
     fn said(pieces: &[&str]) -> Vec<String> {
@@ -562,13 +1039,49 @@ mod tests {
             },
             &mut |_| {},
             std::time::Duration::from_secs(1),
+            None,
+            &mut |_| false,
         );
-        assert_eq!(keep, Ok(true));
+        assert_eq!(keep, Ok(Some(0)));
         assert!(
             t.elapsed() < std::time::Duration::from_secs(4),
             "{:?}",
             t.elapsed()
         );
+    }
+
+    #[test]
+    fn a_voice_that_never_ends_still_closes_the_microphone_at_the_longest() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        std::fs::write(dir.join("quiet.wav"), wav(&tone(1.0, 0.0005))).unwrap();
+        let recorder = script(
+            dir,
+            "pw-record",
+            &format!(
+                "for a; do out=$a; done; cat '{}' > \"$out\"; exec sleep 30",
+                dir.join("quiet.wav").display()
+            ),
+        );
+        let mic = crate::listen::Mic::start(&recorder, None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let keep = wait_turn(
+                &mic,
+                &mut || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    None
+                },
+                &mut |_| {},
+                std::time::Duration::from_secs(1),
+                None,
+                // the voice is said for ever: a model that never answers, say
+                &mut |_| true,
+            );
+            let _ = tx.send(keep);
+        });
+        let keep = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(keep, Ok(Err("Nothing was heard.".to_string())));
     }
 
     #[test]
@@ -604,8 +1117,14 @@ mod tests {
             },
             &mut |_| {},
             TURN_LONGEST,
+            None,
+            &mut |_| false,
         );
-        assert_eq!(keep, Ok(true), "the quiet after the question ends the turn");
+        assert_eq!(
+            keep,
+            Ok(Some(0)),
+            "the quiet after the question ends the turn"
+        );
         assert!(
             t.elapsed() < std::time::Duration::from_secs(3),
             "{:?}",
@@ -672,7 +1191,8 @@ printf '%s|' "$t" > "$o""#,
             mmproj: dir.join("mm.gguf"),
             speaker: None,
         };
-        crate::speak::speak_from(&tts, &voice, None, rx, &player, &stop, &mut |_| {}).unwrap();
+        crate::speak::speak_from(&tts, &voice, None, rx, &player, None, &stop, &mut |_| {})
+            .unwrap();
 
         assert!(asked
             .recv()
